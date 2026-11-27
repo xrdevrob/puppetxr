@@ -122,6 +122,8 @@ puppetxrctl [--target <pid|app|host:port>] [--json] [--timeout <ms>] <command> [
 | `drift <x y z> [yaw]` | move the tracking origin now to that place, metres and degrees about +Y (`set_tracking_drift`); the head, the room and anchors stay, so the app sees them move by the inverse |
 | `drift rate <x y z> [yaw]` | drift at that rate every frame, m/s and degrees/s (`set_tracking_drift_rate`); `drift rate 0 0 0` stops and keeps the drift reached |
 | `drift reset` | no drift and no rate |
+| `app-tools` | the tools the app registered with `XR_METAX1_agentic_external_tool`: name and description |
+| `app-tool <name> [json object]` | call one with its arguments (default `{}`) and print its result as the app gave it; replies once a poll ran on the thread the tool asks for (`docs/openxr.md`, Agentic external tools) |
 | `exit` | the session goes to STOPPING |
 | `send <json>` | one raw request |
 | `shell [once]` | commands or raw JSON lines from stdin, JSON replies on stdout; one connection, made once the target listens and moved to its next instance's server when the first goes away, each within `--timeout` (Unreal makes two instances, with no simulator between them); it gives up at once when a process id target has exited, whose discovery file may outlive it; `once` ends with its instance instead, for scripts that set up each one |
@@ -145,7 +147,8 @@ request).
   `{"id": <int>, "ok": false, "error": "<code>", "message": "..."}`.
 - Error codes: `bad_request`, `hello_first`, `version`, `unknown_command`, and the C API
   results `no_instance`, `invalid_argument`, `replaying`, `io`, `no_graphics`, `busy`,
-  `not_available`.
+  `not_available`; for app tools `app_tool_failed` (the callback failed or asked for too much)
+  and `app_tool_thread` (no poll ran on the tool's thread within 5 s).
 - The first request must be `{"cmd": "hello", "version": "<major.minor.patch>"}`. A mismatch is
   answered with `version` and the connection is closed. The reply carries `version`, `pid`,
   `app` and `frame`.
@@ -170,7 +173,11 @@ removes the drift), `set_tracking_drift_rate` (`velocity`, `yaw_rate`; each opti
 `get_props`, `add_prop` (a prop object, replies `prop`), `update_prop` (`prop` and the fields
 to change), `remove_prop` (`prop`), `load_model` (`name`, `path`), `get_models` (replies `models`,
 each `name` and `bytes`, and `builtin`, the built-in names), and
-`wait_frames` (`frames`; replies with the frame reached), `pause`, `resume`, `step` (`frames`).
+`wait_frames` (`frames`; replies with the frame reached), `pause`, `resume`, `step` (`frames`),
+`list_app_tools` (replies `tools`, each `name`, `description`, `main_thread`, `render_thread` and
+`input_schema`, a JSON schema) and `call_app_tool` (`tool`, `arguments` a JSON object; replies
+`result`, the app's text as a string). A pending `call_app_tool` holds back that client's later
+requests, like `wait_frames`; its reply may exceed one line buffer.
 `status` reports `paused`, `control_mode` (empty in a profile of another name) and `profile`.
 
 ## Pause and step

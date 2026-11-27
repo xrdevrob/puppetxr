@@ -20711,3 +20711,251 @@ TEST_F(OxrExtRenderModelTest, another_controller_is_another_model)
     EXPECT_FALSE(location.locationFlags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT) << "an inactive model is not located";
     EXPECT_NE(memcmp(properties(old_model).cacheId.data, properties(create(after[0])).cacheId.data, 16), 0);
 }
+
+//
+// XR_METAX1_agentic_external_tool
+//
+
+namespace
+{
+
+struct AgenticCalls
+{
+    char parameters[256];
+    u32  calls;
+    u64  thread;
+};
+
+// Echoes its parameters inside {"echo": ...} through the two-call idiom
+static XRAPI_ATTR XrResult XRAPI_CALL agentic_echo (char* result, uint32_t capacity, uint32_t* count_output, const char* parameters, void* user_data)
+{
+    AgenticCalls* calls = (AgenticCalls*)user_data;
+    calls->calls++;
+    calls->thread = os_thread_current_id();
+    cstr_copy(calls->parameters, sizeof(calls->parameters), parameters);
+    char        text[300];
+    const usize length = cstr_format(text, sizeof(text), "{\"echo\":%s}", parameters);
+    *count_output      = (u32)length + 1;
+    if (!result || capacity == 0)
+    {
+        return XR_SUCCESS;
+    }
+    if (capacity < length + 1)
+    {
+        return XR_ERROR_SIZE_INSUFFICIENT;
+    }
+    memory_copy(result, text, length + 1);
+    return XR_SUCCESS;
+}
+
+static XRAPI_ATTR XrResult XRAPI_CALL agentic_fails (char*, uint32_t, uint32_t* count_output, const char*, void*)
+{
+    *count_output = 0;
+    return XR_ERROR_RUNTIME_FAILURE;
+}
+
+struct AgenticCallOnThread
+{
+    const char*     name;
+    OXR_AgenticCall call;
+};
+
+static i32 agentic_call_on_thread (void* user)
+{
+    AgenticCallOnThread* run = (AgenticCallOnThread*)user;
+    Array<char>          result = {};
+    defer { result.release(); };
+    i32 xr_result = 0;
+    oxr_lock();
+    run->call = oxr_agentic_tool_call(run->name, "{}", result, xr_result);
+    oxr_unlock();
+    return 0;
+}
+
+struct OxrAgenticToolTest : OxrTest
+{
+    PFN_xrAgenticRegisterExternalToolMETAX1 register_tool = nullptr;
+    OXR_AgenticExternalToolParameterMETAX1  text          = {};
+    AgenticCalls                            calls         = {};
+
+    OxrAgenticToolTest ()
+    {
+        extension = "XR_METAX1_agentic_external_tool";
+    }
+
+    void SetUp () override
+    {
+        OxrTest::SetUp();
+        create_headless_instance();
+        ASSERT_EQ(gipa(instance, "xrAgenticRegisterExternalToolMETAX1", (PFN_xrVoidFunction*)&register_tool), XR_SUCCESS);
+        text = { .type = (XrStructureType)OXR_TYPE_AGENTIC_EXTERNAL_TOOL_PARAMETER_METAX1, .paramType = (u32)OXR_AgenticType::String, .isRequired = XR_TRUE };
+        cstr_copy(text.paramName, sizeof(text.paramName), "text");
+        cstr_copy(text.paramDescription, sizeof(text.paramDescription), "What to \"echo\"");
+    }
+
+    OXR_AgenticExternalToolRegisterInfoMETAX1 tool (const char* name, u64 flags = OXR_AGENTIC_MAIN_THREAD_BIT)
+    {
+        OXR_AgenticExternalToolRegisterInfoMETAX1 info = { .type = (XrStructureType)OXR_TYPE_AGENTIC_EXTERNAL_TOOL_REGISTER_INFO_METAX1, .toolParameterCount = 1, .toolParameters = &text, .toolCallback = agentic_echo, .toolCallbackInfoFlags = flags, .toolUserData = &calls };
+        cstr_copy(info.toolName, sizeof(info.toolName), name);
+        cstr_copy(info.toolDescription, sizeof(info.toolDescription), "Echoes its parameters");
+        return info;
+    }
+};
+
+} // namespace
+
+TEST_F(OxrTest, agentic_tools_need_their_extension)
+{
+    create_headless_instance();
+    PFN_xrVoidFunction fn = nullptr;
+    EXPECT_EQ(gipa(instance, "xrAgenticRegisterExternalToolMETAX1", &fn), XR_ERROR_FUNCTION_UNSUPPORTED);
+    oxr_lock();
+    EXPECT_EQ(oxr_agentic_tool_count(), 0u);
+    oxr_unlock();
+}
+
+TEST_F(OxrAgenticToolTest, registration_is_validated)
+{
+    const OXR_AgenticExternalToolRegisterInfoMETAX1 info = tool("echo");
+    EXPECT_EQ(register_tool(instance, nullptr), XR_ERROR_VALIDATION_FAILURE);
+    EXPECT_EQ(register_tool((XrInstance)(uintptr_t)0x1234, &info), XR_ERROR_HANDLE_INVALID);
+
+    OXR_AgenticExternalToolRegisterInfoMETAX1 bad = info;
+    bad.type = XR_TYPE_SESSION_CREATE_INFO;
+    EXPECT_EQ(register_tool(instance, &bad), XR_ERROR_VALIDATION_FAILURE);
+    bad              = info;
+    bad.toolCallback = nullptr;
+    EXPECT_EQ(register_tool(instance, &bad), XR_ERROR_VALIDATION_FAILURE);
+    bad             = info;
+    bad.toolName[0] = 0;
+    EXPECT_EQ(register_tool(instance, &bad), XR_ERROR_VALIDATION_FAILURE);
+    bad = info;
+    for (char& c : bad.toolName)
+    {
+        c = 'a';
+    }
+    EXPECT_EQ(register_tool(instance, &bad), XR_ERROR_VALIDATION_FAILURE) << "no terminator";
+    bad                = info;
+    bad.toolParameters = nullptr;
+    EXPECT_EQ(register_tool(instance, &bad), XR_ERROR_VALIDATION_FAILURE);
+    bad                       = info;
+    bad.toolCallbackInfoFlags = 0x4;
+    EXPECT_EQ(register_tool(instance, &bad), XR_ERROR_VALIDATION_FAILURE);
+
+    OXR_AgenticExternalToolParameterMETAX1 params[2] = { text, text };
+    bad                    = info;
+    bad.toolParameters     = params;
+    bad.toolParameterCount = 2;
+    EXPECT_EQ(register_tool(instance, &bad), XR_ERROR_VALIDATION_FAILURE) << "parameter names repeat";
+    bad.toolParameterCount = 1;
+    params[0].paramType    = 9;
+    EXPECT_EQ(register_tool(instance, &bad), XR_ERROR_VALIDATION_FAILURE);
+    params[0].paramType     = (u32)OXR_AgenticType::Array;
+    params[0].arrayItemType = 0;
+    EXPECT_EQ(register_tool(instance, &bad), XR_ERROR_VALIDATION_FAILURE);
+    params[0].paramType = (u32)OXR_AgenticType::Object;
+    cstr_copy(params[0].objectProperties, sizeof(params[0].objectProperties), "{not json");
+    EXPECT_EQ(register_tool(instance, &bad), XR_ERROR_VALIDATION_FAILURE);
+    params[0].paramName[0] = 0;
+    params[0].paramType    = (u32)OXR_AgenticType::String;
+    EXPECT_EQ(register_tool(instance, &bad), XR_ERROR_VALIDATION_FAILURE);
+
+    EXPECT_EQ(register_tool(instance, &info), XR_SUCCESS);
+    EXPECT_EQ(register_tool(instance, &info), XR_ERROR_VALIDATION_FAILURE) << "names are unique per instance";
+}
+
+TEST_F(OxrAgenticToolTest, registrations_are_limited)
+{
+    for (u32 i = 0; i < OXR_MAX_AGENTIC_TOOLS; i++)
+    {
+        char name[16];
+        cstr_format(name, sizeof(name), "tool_%u", i);
+        const OXR_AgenticExternalToolRegisterInfoMETAX1 info = tool(name);
+        ASSERT_EQ(register_tool(instance, &info), XR_SUCCESS);
+    }
+    const OXR_AgenticExternalToolRegisterInfoMETAX1 info = tool("one_more");
+    EXPECT_EQ(register_tool(instance, &info), XR_ERROR_LIMIT_REACHED);
+}
+
+TEST_F(OxrAgenticToolTest, tools_describe_their_parameters_as_a_json_schema)
+{
+    OXR_AgenticExternalToolParameterMETAX1 params[3] = { text, text, text };
+    cstr_copy(params[1].paramName, sizeof(params[1].paramName), "ids");
+    params[1].paramType     = (u32)OXR_AgenticType::Array;
+    params[1].arrayItemType = (u32)OXR_AgenticType::Number;
+    params[1].isRequired    = XR_FALSE;
+    cstr_copy(params[2].paramName, sizeof(params[2].paramName), "options");
+    params[2].paramType  = (u32)OXR_AgenticType::Object;
+    params[2].isRequired = XR_FALSE;
+    cstr_copy(params[2].objectProperties, sizeof(params[2].objectProperties), "{\"fast\":{\"type\":\"boolean\"}}");
+    OXR_AgenticExternalToolRegisterInfoMETAX1 info = tool("echo");
+    info.toolParameters                            = params;
+    info.toolParameterCount                        = 3;
+    ASSERT_EQ(register_tool(instance, &info), XR_SUCCESS);
+
+    oxr_lock();
+    ASSERT_EQ(oxr_agentic_tool_count(), 1u);
+    OXR_AgenticToolInfo listed = {};
+    ASSERT_TRUE(oxr_agentic_tool_info(0, listed));
+    EXPECT_FALSE(oxr_agentic_tool_info(1, listed));
+    oxr_unlock();
+    EXPECT_STREQ(listed.name, "echo");
+    EXPECT_STREQ(listed.description, "Echoes its parameters");
+    EXPECT_TRUE(listed.main_thread);
+    EXPECT_FALSE(listed.render_thread);
+
+    JsonParser* schema = json_parse_from_string(listed.schema);
+    ASSERT_NE(schema, nullptr) << listed.schema;
+    defer { json_release(schema); };
+    const JsonValue root = json_get_root(schema);
+    char            type[16] = {};
+    json_find_string(root, "type", type, nullptr, sizeof(type));
+    EXPECT_STREQ(type, "object");
+    const JsonValue properties  = json_find(root, "properties");
+    char            description[64] = {};
+    json_find_string(json_find(properties, "text"), "description", description, nullptr, sizeof(description));
+    EXPECT_STREQ(description, "What to \"echo\"");
+    json_find_string(json_find(json_find(properties, "ids"), "items"), "type", type, nullptr, sizeof(type));
+    EXPECT_STREQ(type, "number");
+    json_find_string(json_find(json_find(json_find(properties, "options"), "properties"), "fast"), "type", type, nullptr, sizeof(type));
+    EXPECT_STREQ(type, "boolean");
+    const JsonValue required = json_find(root, "required");
+    ASSERT_EQ(json_length(required), 1u);
+    json_as_string(json_at(required, 0), type, nullptr, sizeof(type));
+    EXPECT_STREQ(type, "text");
+}
+
+TEST_F(OxrAgenticToolTest, calls_run_the_callback_on_its_thread)
+{
+    const OXR_AgenticExternalToolRegisterInfoMETAX1 echo = tool("echo");
+    ASSERT_EQ(register_tool(instance, &echo), XR_SUCCESS);
+    OXR_AgenticExternalToolRegisterInfoMETAX1 fails = tool("fails", 0);
+    fails.toolCallback                               = agentic_fails;
+    ASSERT_EQ(register_tool(instance, &fails), XR_SUCCESS);
+
+    Array<char> result = {};
+    defer { result.release(); };
+    i32 xr_result = 0;
+    oxr_lock();
+    EXPECT_EQ(oxr_agentic_tool_call("echo", "{\"text\":\"hi\"}", result, xr_result), OXR_AgenticCall::Done);
+    EXPECT_EQ(oxr_agentic_tool_call("nope", "{}", result, xr_result), OXR_AgenticCall::Unknown);
+    EXPECT_EQ(oxr_agentic_tool_call("fails", "{}", result, xr_result), OXR_AgenticCall::Failed);
+    oxr_unlock();
+    EXPECT_EQ(xr_result, XR_ERROR_RUNTIME_FAILURE);
+    EXPECT_EQ(calls.calls, 2u) << "the size query and the call";
+    EXPECT_EQ(calls.thread, os_thread_current_id());
+    EXPECT_STREQ(calls.parameters, "{\"text\":\"hi\"}");
+
+    oxr_lock();
+    EXPECT_EQ(oxr_agentic_tool_call("echo", "{\"text\":\"hi\"}", result, xr_result), OXR_AgenticCall::Done);
+    oxr_unlock();
+    EXPECT_STREQ(result.data, "{\"echo\":{\"text\":\"hi\"}}");
+
+    // The instance was created on this thread: a main thread tool refuses others, an any-thread one not
+    AgenticCallOnThread other = { .name = "echo" };
+    os_thread_join(os_thread_create("agent", agentic_call_on_thread, &other));
+    EXPECT_EQ(other.call, OXR_AgenticCall::WrongThread);
+    AgenticCallOnThread any = { .name = "fails" };
+    os_thread_join(os_thread_create("agent", agentic_call_on_thread, &any));
+    EXPECT_EQ(any.call, OXR_AgenticCall::Failed);
+}

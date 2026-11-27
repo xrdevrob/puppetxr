@@ -7,6 +7,8 @@ config start with **Breaking:**.
 
 ## Unreleased
 
+- `XR_METAX1_agentic_external_tool`: the tools an app registers are listed and called through the control server (`list_app_tools`, `call_app_tool`) and `puppetxrctl app-tools` and `app-tool`, so the tools Meta's XR Operator layer reaches on a headset answer under puppetxr too (`docs/openxr.md`, Agentic external tools).
+
 ## 0.2.0 - 2026-11-26
 
 - Fixed: on Linux and macOS a simulator starting while another one cleaned up the shared discovery directory could fail to write its discovery file, and `puppetxrctl` would not find it; it now tries again.

@@ -17,6 +17,9 @@
 #define API_END_FRAME_WAIT_NS 1000000000ull
 #define API_MAX_REPLY   16384
 #define API_MAX_LISTED_ANCHORS 64
+#define API_TOOL_NAME_SIZE 64
+// How long a call_app_tool waits for the app to call the runtime on the thread its tool runs on
+#define API_TOOL_THREAD_WAIT_NS 5000000000ull
 
 namespace
 {
@@ -36,6 +39,16 @@ struct API_Client
     u32         wait_gesture; // a wait_gesture reply is due once this play ended
     u32         reply_gesture; // the play whose events the due reply carries
     char        message[SIM_GESTURE_ERROR]; // what the failing command says, else its name
+    b8          request_has_id; // of the request being handled, for commands that reply themselves
+    i64         request_id;
+    b8          replied;        // the command sent its own reply
+    b8          tool_pending;   // a call_app_tool waits for a poll on the thread its tool runs on
+    b8          tool_running;   // its callback runs, with the runtime unlocked
+    b8          tool_has_id;
+    i64         tool_id;
+    u64         tool_since_ns;
+    char        tool_name[API_TOOL_NAME_SIZE];
+    Array<char> tool_arguments; // the JSON object, terminated
 };
 
 struct API_Server
@@ -3014,6 +3027,173 @@ static PUPPETXR_Result command_set_tracking_drift_rate (const JsonValue& request
 }
 
 // Both at once, so the drift reached under a rate does not move on in between
+//
+// App tools: XR_METAX1_agentic_external_tool tools the app registered (docs/openxr.md, Agentic
+// external tools). Replies carry schemas and results of any size, so these build their own.
+//
+
+static void json_append_string (Array<char>& out, const char* text)
+{
+    static const char hex[] = "0123456789abcdef";
+    out.add('"');
+    for (const char* c = text; *c; c++)
+    {
+        if (*c == '"' || *c == '\\')
+        {
+            out.add('\\');
+            out.add(*c);
+        }
+        else if ((u8)*c < 0x20)
+        {
+            const char escaped[6] = { '\\', 'u', '0', '0', hex[(u8)*c >> 4], hex[(u8)*c & 0xf] };
+            out.add(escaped, sizeof(escaped));
+        }
+        else
+        {
+            out.add(*c);
+        }
+    }
+    out.add('"');
+}
+
+static void json_append (Array<char>& out, const char* text)
+{
+    out.add(text, cstr_length(text));
+}
+
+static void json_append_begin (Array<char>& out, b8 has_id, i64 id)
+{
+    char head[64];
+    if (has_id)
+    {
+        cstr_format(head, sizeof(head), "{\"id\":%lld,\"ok\":true", (long long)id);
+    }
+    else
+    {
+        cstr_copy(head, sizeof(head), "{\"id\":null,\"ok\":true");
+    }
+    json_append(out, head);
+}
+
+static PUPPETXR_Result command_list_app_tools (const JsonValue&, API_Reply&, API_Client& client)
+{
+    Array<char> out = {};
+    defer { out.release(); };
+    json_append_begin(out, client.request_has_id, client.request_id);
+    json_append(out, ",\"tools\":[");
+    oxr_lock();
+    const u32 count = oxr_agentic_tool_count();
+    for (u32 i = 0; i < count; i++)
+    {
+        OXR_AgenticToolInfo tool = {};
+        if (!oxr_agentic_tool_info(i, tool))
+        {
+            break;
+        }
+        json_append(out, i > 0 ? ",{\"name\":" : "{\"name\":");
+        json_append_string(out, tool.name);
+        json_append(out, ",\"description\":");
+        json_append_string(out, tool.description);
+        json_append(out, tool.main_thread ? ",\"main_thread\":true" : ",\"main_thread\":false");
+        json_append(out, tool.render_thread ? ",\"render_thread\":true" : ",\"render_thread\":false");
+        json_append(out, ",\"input_schema\":");
+        json_append(out, tool.schema);
+        out.add('}');
+    }
+    oxr_unlock();
+    json_append(out, "]}\n");
+    client_send(client, out.data, out.length);
+    client.replied = true;
+    return PUPPETXR_SUCCESS;
+}
+
+static b8 app_tool_exists (const char* name)
+{
+    oxr_lock();
+    defer { oxr_unlock(); };
+    for (u32 i = 0; i < oxr_agentic_tool_count(); i++)
+    {
+        OXR_AgenticToolInfo tool = {};
+        if (oxr_agentic_tool_info(i, tool) && cstr_equal(tool.name, name))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The call waits for a poll on the tool's thread: run_pending_tool replies
+static PUPPETXR_Result command_call_app_tool (const JsonValue& request, API_Reply&, API_Client& client)
+{
+    char name[API_TOOL_NAME_SIZE] = {};
+    if (!json_find_string(request, "tool", name, nullptr, sizeof(name)) || !name[0] || !app_tool_exists(name))
+    {
+        cstr_format(client.message, sizeof(client.message), "no app tool named \"%s\"", name);
+        return PUPPETXR_ERROR_INVALID_ARGUMENT;
+    }
+    const char*     text      = "{}";
+    usize           length    = 2;
+    const JsonValue arguments = json_find(request, "arguments");
+    if (json_is_valid(arguments) && (!json_is_object(arguments) || !json_raw(arguments, text, length)))
+    {
+        cstr_copy(client.message, sizeof(client.message), "arguments must be a JSON object");
+        return PUPPETXR_ERROR_INVALID_ARGUMENT;
+    }
+    client.tool_arguments.clear();
+    client.tool_arguments.add(text, length);
+    client.tool_arguments.add('\0');
+    cstr_copy(client.tool_name, sizeof(client.tool_name), name);
+    client.tool_pending  = true;
+    client.tool_has_id   = client.request_has_id;
+    client.tool_id       = client.request_id;
+    client.tool_since_ns = os_monotonic_ns();
+    return PUPPETXR_SUCCESS;
+}
+
+// Runtime lock held; released while the app's callback runs
+static void run_pending_tool (API_Client& client)
+{
+    Array<char> result = {};
+    defer { result.release(); };
+    i32 xr_result      = 0;
+    client.tool_running = true;
+    const OXR_AgenticCall call = oxr_agentic_tool_call(client.tool_name, client.tool_arguments.data, result, xr_result);
+    client.tool_running = false;
+    char message[160];
+    switch (call)
+    {
+    case OXR_AgenticCall::WrongThread:
+        if (os_monotonic_ns() - client.tool_since_ns < API_TOOL_THREAD_WAIT_NS)
+        {
+            return;
+        }
+        cstr_format(message, sizeof(message), "%s runs on a thread of the app that did not call the runtime within %u s", client.tool_name, (u32)(API_TOOL_THREAD_WAIT_NS / 1000000000ull));
+        client.tool_pending = false;
+        reply_error(client, client.tool_has_id, client.tool_id, "app_tool_thread", message);
+        return;
+    case OXR_AgenticCall::Unknown:
+        client.tool_pending = false;
+        reply_error(client, client.tool_has_id, client.tool_id, "invalid_argument", "the app tool went with its instance");
+        return;
+    case OXR_AgenticCall::Failed:
+    case OXR_AgenticCall::TooLarge:
+        cstr_format(message, sizeof(message), call == OXR_AgenticCall::TooLarge ? "%s asked for a result over the size limit" : "%s returned XrResult %d", client.tool_name, xr_result);
+        client.tool_pending = false;
+        reply_error(client, client.tool_has_id, client.tool_id, "app_tool_failed", message);
+        return;
+    case OXR_AgenticCall::Done:
+        break;
+    }
+    client.tool_pending = false;
+    Array<char> out = {};
+    defer { out.release(); };
+    json_append_begin(out, client.tool_has_id, client.tool_id);
+    json_append(out, ",\"result\":");
+    json_append_string(out, result.data);
+    json_append(out, "}\n");
+    client_send(client, out.data, out.length);
+}
+
 static PUPPETXR_Result command_reset_tracking_drift (const JsonValue&, API_Reply&, API_Client&)
 {
     const PUPPETXR_Result result = api_set_tracking_drift_rate(nullptr, 0.0f);
@@ -3104,6 +3284,8 @@ const static struct
     { "set_tracking_drift", command_set_tracking_drift },
     { "set_tracking_drift_rate", command_set_tracking_drift_rate },
     { "reset_tracking_drift", command_reset_tracking_drift },
+    { "list_app_tools",  command_list_app_tools },
+    { "call_app_tool",   command_call_app_tool },
 };
 
 static void handle_hello (API_Client& client, const JsonValue& request, b8 has_id, i64 id)
@@ -3164,6 +3346,8 @@ static void handle_line (API_Client& client, const char* line)
         }
         API_Reply reply = {};
         reply_begin(reply, has_id, id, true);
+        client.request_has_id        = has_id;
+        client.request_id            = id;
         const PUPPETXR_Result result = command.run(request, reply, client);
         if (result != PUPPETXR_SUCCESS)
         {
@@ -3173,6 +3357,10 @@ static void handle_line (API_Client& client, const char* line)
         else if (client.waiting)
         {
             client.wait_id = has_id ? id : -1;
+        }
+        else if (client.tool_pending || client.replied)
+        {
+            client.replied = false;
         }
         else
         {
@@ -3199,6 +3387,7 @@ static void client_close (API_Client& client)
 {
     os_socket_close(client.socket);
     client.output.release();
+    client.tool_arguments.release();
     client = {};
 }
 
@@ -3226,6 +3415,10 @@ static void client_poll (API_Client& client)
             client_close(client);
         }
         return;
+    }
+    if (client.tool_pending)
+    {
+        run_pending_tool(client);
     }
 
     // A frame counts once it ended: an app ending frames on another thread than the one waiting
@@ -3280,8 +3473,8 @@ static void client_poll (API_Client& client)
         }
     }
 
-    // A pending wait holds back the client's next requests so replies keep their order
-    while (!client.waiting && !client.closing)
+    // A pending wait or app tool holds back the client's next requests so replies keep their order
+    while (!client.waiting && !client.tool_pending && !client.closing)
     {
         char* end = find_newline(client.input, client.input_length);
         if (!end)
@@ -3313,9 +3506,10 @@ static void server_accept_and_poll ()
         }
         *slot = { .socket = socket };
     }
+    // A client whose app tool runs belongs to the thread running it, which polls it when done
     for (API_Client& client : g_server.clients)
     {
-        if (client.socket)
+        if (client.socket && !client.tool_running)
         {
             client_poll(client);
         }

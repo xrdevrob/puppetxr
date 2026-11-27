@@ -168,7 +168,8 @@
     X(META_passthrough_color_lut,             XR_META_PASSTHROUGH_COLOR_LUT_EXTENSION_NAME,             XR_META_passthrough_color_lut_SPEC_VERSION)             \
     X(META_hand_tracking_frequency_hint,      XR_META_HAND_TRACKING_FREQUENCY_HINT_EXTENSION_NAME,      XR_META_hand_tracking_frequency_hint_SPEC_VERSION)      \
     X(META_hand_tracking_unextrapolated_poses, XR_META_HAND_TRACKING_UNEXTRAPOLATED_POSES_EXTENSION_NAME, XR_META_hand_tracking_unextrapolated_poses_SPEC_VERSION) \
-    X(METAX1_passthrough_camera_data,         "XR_METAX1_passthrough_camera_data",                    1)
+    X(METAX1_passthrough_camera_data,         "XR_METAX1_passthrough_camera_data",                    1)                                                      \
+    X(METAX1_agentic_external_tool,           "XR_METAX1_agentic_external_tool",                      1)
 
 enum class OXR_HandleType : u8
 {
@@ -485,6 +486,70 @@ struct OXR_SuggestedModifier
     OXR_BindingModifier modifier = {};
 };
 
+// XR_METAX1_agentic_external_tool: the app registers tools that agents call by name with JSON
+// parameters. On a headset Meta's XR Operator API layer provides it; puppetxr provides it as a
+// runtime, so the same tools answer under the simulator through the control server
+// (docs/openxr.md, Agentic external tools). No public header; the layouts are the extension's.
+#define OXR_TYPE_AGENTIC_EXTERNAL_TOOL_PARAMETER_METAX1     1000679000u
+#define OXR_TYPE_AGENTIC_EXTERNAL_TOOL_REGISTER_INFO_METAX1 1000679001u
+#define OXR_AGENTIC_NAME_SIZE        64
+#define OXR_AGENTIC_DESCRIPTION_SIZE 1024
+#define OXR_AGENTIC_PROPERTIES_SIZE  4096
+#define OXR_AGENTIC_MAIN_THREAD_BIT   0x1ull // the app's main thread: the one that created the instance
+#define OXR_AGENTIC_RENDER_THREAD_BIT 0x2ull // the thread that ends frames
+#define OXR_MAX_AGENTIC_TOOLS        64      // per instance
+#define OXR_MAX_AGENTIC_PARAMETERS   32      // per tool
+#define OXR_MAX_AGENTIC_RESULT       (8u << 20) // bytes; a callback asking for more fails the call
+
+enum class OXR_AgenticType : u32
+{
+    String  = 1,
+    Number  = 2,
+    Boolean = 3,
+    Array   = 4,
+    Object  = 5,
+};
+
+struct OXR_AgenticExternalToolParameterMETAX1
+{
+    XrStructureType type;
+    const void*     next;
+    char            paramName[OXR_AGENTIC_NAME_SIZE];
+    char            paramDescription[OXR_AGENTIC_DESCRIPTION_SIZE];
+    u32             paramType;        // OXR_AgenticType
+    XrBool32        isRequired;
+    u32             arrayItemType;    // OXR_AgenticType, for paramType Array only
+    char            objectProperties[OXR_AGENTIC_PROPERTIES_SIZE]; // JSON schema properties, for paramType Object only
+};
+
+// Two-call idiom: a null result or capacity 0 asks for the size, the terminator included
+typedef XrResult (XRAPI_PTR* PFN_xrAgenticExternalToolCallbackMETAX1)(char* result, u32 capacity, u32* count_output, const char* parameters, void* user_data);
+
+struct OXR_AgenticExternalToolRegisterInfoMETAX1
+{
+    XrStructureType                                type;
+    const void*                                    next;
+    char                                           toolName[OXR_AGENTIC_NAME_SIZE];
+    char                                           toolDescription[OXR_AGENTIC_DESCRIPTION_SIZE];
+    u32                                            toolParameterCount;
+    const OXR_AgenticExternalToolParameterMETAX1*  toolParameters;
+    PFN_xrAgenticExternalToolCallbackMETAX1        toolCallback;
+    u64                                            toolCallbackInfoFlags; // OXR_AGENTIC_*_THREAD_BIT
+    void*                                          toolUserData;
+};
+
+typedef XrResult (XRAPI_PTR* PFN_xrAgenticRegisterExternalToolMETAX1)(XrInstance instance, const OXR_AgenticExternalToolRegisterInfoMETAX1* info);
+
+struct OXR_AgenticTool
+{
+    char                                    name[OXR_AGENTIC_NAME_SIZE];
+    char                                    description[OXR_AGENTIC_DESCRIPTION_SIZE];
+    Array<char>                             schema; // JSON schema of the parameters, terminated
+    PFN_xrAgenticExternalToolCallbackMETAX1 callback;
+    u64                                     flags;
+    void*                                   user_data;
+};
+
 struct OXR_Instance
 {
     XrVersion         api_version;
@@ -510,6 +575,9 @@ struct OXR_Instance
 
     u64               next_request_id; // XrAsyncRequestIdFB, never 0
     Array<W_Advert>   advert_payloads; // buffers of queued colocation discovery results, emptied with the queue
+    Array<OXR_AgenticTool> agentic_tools; // XR_METAX1_agentic_external_tool, in registration order
+    u64               main_thread;   // os_thread_current_id of xrCreateInstance
+    u64               render_thread; // os_thread_current_id of the last xrEndFrame, 0 before
 
     // OpenGL and OpenGL ES binding state, owned by oxr_gl.cpp
     b8                gl_requirements_called;

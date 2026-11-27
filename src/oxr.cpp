@@ -3753,6 +3753,11 @@ static b8 destroy_instance (OXR_InstanceHandle handle)
     instance->path_offsets.release();
     instance->path_lookup.release();
     instance->advert_payloads.release();
+    for (OXR_AgenticTool& tool : instance->agentic_tools)
+    {
+        tool.schema.release();
+    }
+    instance->agentic_tools.release();
     for (u32 i = 0; i < (u32)OXR_Profile::Count; i++)
     {
         instance->suggested[i].release();
@@ -4353,6 +4358,263 @@ b8 oxr_get_keyboard_state (OXR_KeyboardState& out_state)
     return true;
 }
 
+//
+// XR_METAX1_agentic_external_tool
+//
+
+static b8 agentic_terminated (const char* text, usize size)
+{
+    for (usize i = 0; i < size; i++)
+    {
+        if (text[i] == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+static const char* agentic_type_name (u32 type)
+{
+    switch ((OXR_AgenticType)type)
+    {
+    case OXR_AgenticType::String:
+        return "string";
+    case OXR_AgenticType::Number:
+        return "number";
+    case OXR_AgenticType::Boolean:
+        return "boolean";
+    case OXR_AgenticType::Array:
+        return "array";
+    case OXR_AgenticType::Object:
+        return "object";
+    }
+    return nullptr;
+}
+
+static void agentic_append (Array<char>& out, const char* text)
+{
+    out.add(text, cstr_length(text));
+}
+
+static void agentic_append_string (Array<char>& out, const char* text)
+{
+    static const char hex[] = "0123456789abcdef";
+    out.add('"');
+    for (const char* c = text; *c; c++)
+    {
+        if (*c == '"' || *c == '\\')
+        {
+            out.add('\\');
+            out.add(*c);
+        }
+        else if ((u8)*c < 0x20)
+        {
+            const char escaped[6] = { '\\', 'u', '0', '0', hex[(u8)*c >> 4], hex[(u8)*c & 0xf] };
+            out.add(escaped, sizeof(escaped));
+        }
+        else
+        {
+            out.add(*c);
+        }
+    }
+    out.add('"');
+}
+
+static b8 agentic_properties_valid (const char* properties)
+{
+    JsonParser* parser = json_parse_from_string(properties);
+    const b8    valid  = parser && json_is_object(json_get_root(parser));
+    json_release(parser);
+    return valid;
+}
+
+// {"type":"object","properties":{...},"required":[...]}: what the parameters look like to an agent
+static void agentic_schema (const OXR_AgenticExternalToolRegisterInfoMETAX1& info, Array<char>& out)
+{
+    agentic_append(out, "{\"type\":\"object\",\"properties\":{");
+    for (u32 i = 0; i < info.toolParameterCount; i++)
+    {
+        const OXR_AgenticExternalToolParameterMETAX1& param = info.toolParameters[i];
+        if (i > 0)
+        {
+            out.add(',');
+        }
+        agentic_append_string(out, param.paramName);
+        agentic_append(out, ":{\"type\":");
+        agentic_append_string(out, agentic_type_name(param.paramType));
+        if (param.paramDescription[0])
+        {
+            agentic_append(out, ",\"description\":");
+            agentic_append_string(out, param.paramDescription);
+        }
+        if ((OXR_AgenticType)param.paramType == OXR_AgenticType::Array)
+        {
+            agentic_append(out, ",\"items\":{\"type\":");
+            agentic_append_string(out, agentic_type_name(param.arrayItemType));
+            out.add('}');
+        }
+        if ((OXR_AgenticType)param.paramType == OXR_AgenticType::Object && param.objectProperties[0])
+        {
+            agentic_append(out, ",\"properties\":");
+            agentic_append(out, param.objectProperties);
+        }
+        out.add('}');
+    }
+    agentic_append(out, "},\"required\":[");
+    b8 first = true;
+    for (u32 i = 0; i < info.toolParameterCount; i++)
+    {
+        if (info.toolParameters[i].isRequired)
+        {
+            if (!first)
+            {
+                out.add(',');
+            }
+            agentic_append_string(out, info.toolParameters[i].paramName);
+            first = false;
+        }
+    }
+    agentic_append(out, "]}");
+    out.add('\0');
+}
+
+static OXR_AgenticTool* find_agentic_tool (OXR_Instance* inst, const char* name)
+{
+    for (OXR_AgenticTool& tool : inst->agentic_tools)
+    {
+        if (cstr_equal(tool.name, name))
+        {
+            return &tool;
+        }
+    }
+    return nullptr;
+}
+
+static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrAgenticRegisterExternalToolMETAX1 (XrInstance instance, const OXR_AgenticExternalToolRegisterInfoMETAX1* info)
+{
+    const OXR_Lock lock(__func__);
+    OXR_GET_INSTANCE(inst, instance);
+    OXR_CHECK(info && (u32)info->type == OXR_TYPE_AGENTIC_EXTERNAL_TOOL_REGISTER_INFO_METAX1);
+    OXR_CHECK(agentic_terminated(info->toolName, sizeof(info->toolName)) && info->toolName[0]);
+    OXR_CHECK(agentic_terminated(info->toolDescription, sizeof(info->toolDescription)));
+    OXR_CHECK(info->toolCallback);
+    OXR_CHECK((info->toolCallbackInfoFlags & ~(OXR_AGENTIC_MAIN_THREAD_BIT | OXR_AGENTIC_RENDER_THREAD_BIT)) == 0);
+    OXR_CHECK(info->toolParameterCount <= OXR_MAX_AGENTIC_PARAMETERS && (info->toolParameterCount == 0 || info->toolParameters));
+    for (u32 i = 0; i < info->toolParameterCount; i++)
+    {
+        const OXR_AgenticExternalToolParameterMETAX1& param = info->toolParameters[i];
+        OXR_CHECK((u32)param.type == OXR_TYPE_AGENTIC_EXTERNAL_TOOL_PARAMETER_METAX1);
+        OXR_CHECK(agentic_terminated(param.paramName, sizeof(param.paramName)) && param.paramName[0]);
+        OXR_CHECK(agentic_terminated(param.paramDescription, sizeof(param.paramDescription)));
+        OXR_CHECK(agentic_type_name(param.paramType));
+        OXR_CHECK((OXR_AgenticType)param.paramType != OXR_AgenticType::Array || agentic_type_name(param.arrayItemType));
+        if ((OXR_AgenticType)param.paramType == OXR_AgenticType::Object)
+        {
+            OXR_CHECK(agentic_terminated(param.objectProperties, sizeof(param.objectProperties)));
+            OXR_CHECK(!param.objectProperties[0] || agentic_properties_valid(param.objectProperties));
+        }
+        for (u32 j = 0; j < i; j++)
+        {
+            OXR_CHECK(!cstr_equal(info->toolParameters[j].paramName, param.paramName));
+        }
+    }
+    // The extension's "must": a name already registered on the instance is a validation failure
+    if (find_agentic_tool(inst, info->toolName))
+    {
+        return XR_ERROR_VALIDATION_FAILURE;
+    }
+    if (inst->agentic_tools.length >= OXR_MAX_AGENTIC_TOOLS)
+    {
+        return XR_ERROR_LIMIT_REACHED;
+    }
+
+    OXR_AgenticTool tool = { .callback = info->toolCallback, .flags = info->toolCallbackInfoFlags, .user_data = info->toolUserData };
+    cstr_copy(tool.name, sizeof(tool.name), info->toolName);
+    cstr_copy(tool.description, sizeof(tool.description), info->toolDescription);
+    agentic_schema(*info, tool.schema);
+    inst->agentic_tools.add(tool);
+    LOG_INFO("App tool registered: %s", tool.name);
+    return XR_SUCCESS;
+}
+
+u32 oxr_agentic_tool_count ()
+{
+    OXR_Runtime*        rt   = runtime();
+    const OXR_Instance* inst = rt->instances.try_get(rt->live_instance);
+    return inst ? (u32)inst->agentic_tools.length : 0;
+}
+
+b8 oxr_agentic_tool_info (u32 index, OXR_AgenticToolInfo& out_info)
+{
+    OXR_Runtime*        rt   = runtime();
+    const OXR_Instance* inst = rt->instances.try_get(rt->live_instance);
+    if (!inst || index >= inst->agentic_tools.length)
+    {
+        return false;
+    }
+    const OXR_AgenticTool& tool = inst->agentic_tools[index];
+    out_info                    = { .name = tool.name, .description = tool.description, .schema = tool.schema.data, .main_thread = (tool.flags & OXR_AGENTIC_MAIN_THREAD_BIT) != 0, .render_thread = (tool.flags & OXR_AGENTIC_RENDER_THREAD_BIT) != 0 };
+    return true;
+}
+
+OXR_AgenticCall oxr_agentic_tool_call (const char* name, const char* parameters, Array<char>& out_result, i32& out_xr_result)
+{
+    OXR_Runtime*           rt   = runtime();
+    OXR_Instance*          inst = rt->instances.try_get(rt->live_instance);
+    const OXR_AgenticTool* tool = inst ? find_agentic_tool(inst, name) : nullptr;
+    out_xr_result               = XR_SUCCESS;
+    if (!tool)
+    {
+        return OXR_AgenticCall::Unknown;
+    }
+    // The extension's flags name the threads the callback runs on; none means any
+    const u64 thread = os_thread_current_id();
+    const b8  main   = (tool->flags & OXR_AGENTIC_MAIN_THREAD_BIT) != 0;
+    const b8  render = (tool->flags & OXR_AGENTIC_RENDER_THREAD_BIT) != 0;
+    if ((main || render) && !(main && thread == inst->main_thread) && !(render && thread == inst->render_thread))
+    {
+        return OXR_AgenticCall::WrongThread;
+    }
+
+    // The callback may call the runtime, so it runs unlocked; the tool may go with its instance
+    // meanwhile, so nothing of it is read afterwards
+    const PFN_xrAgenticExternalToolCallbackMETAX1 callback  = tool->callback;
+    void* const                                   user_data = tool->user_data;
+    oxr_unlock();
+    defer { oxr_lock(); };
+    u32      size   = 0;
+    XrResult result = callback(nullptr, 0, &size, parameters, user_data);
+    for (u32 attempt = 0; attempt < 2 && result == XR_SUCCESS; attempt++)
+    {
+        if (size == 0)
+        {
+            break;
+        }
+        if (size > OXR_MAX_AGENTIC_RESULT)
+        {
+            return OXR_AgenticCall::TooLarge;
+        }
+        out_result.resize(size);
+        u32 written = 0;
+        result      = callback(out_result.data, size, &written, parameters, user_data);
+        if (result == XR_ERROR_SIZE_INSUFFICIENT)
+        {
+            size   = written;
+            result = XR_SUCCESS;
+            continue;
+        }
+        if (result == XR_SUCCESS && written > 0 && written <= size && out_result.data[written - 1] == 0)
+        {
+            out_result.resize(written);
+            return OXR_AgenticCall::Done;
+        }
+        break;
+    }
+    out_xr_result = result;
+    return OXR_AgenticCall::Failed;
+}
+
 b8 oxr_get_keyboard_key (const char* name, Pose& out_pose)
 {
     const OXR_Lock             lock(__func__);
@@ -4916,6 +5178,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateInstance (const XrInstanceCrea
     inst->ext                       = ext;
     inst->spec_features             = spec_features(info->applicationInfo.apiVersion, info->enabledExtensionNames, info->enabledExtensionCount);
     cstr_copy(inst->application_name, sizeof(inst->application_name), info->applicationInfo.applicationName);
+    inst->main_thread = os_thread_current_id();
     open_anchor_store_locked(rt, config, inst->application_name);
 
     char state_dir[OS_MAX_PATH] = {};
@@ -7349,6 +7612,10 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrEndFrame (XrSession session, const X
 {
     const OXR_Lock lock(__func__);
     OXR_GET_SESSION(sess, session);
+    if (OXR_Instance* inst = runtime()->instances.try_get(sess->instance))
+    {
+        inst->render_thread = os_thread_current_id();
+    }
     defer { forget_retired_spaces(session_handle(session)); };
     OXR_CHECK_TYPE(info, XR_TYPE_FRAME_END_INFO);
     if (!sess->running)
@@ -16505,6 +16772,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrSetTilePropertiesHintMETA (XrSession
     X(xrDestroyPassthroughColorLutMETA,      inst && inst->ext.META_passthrough_color_lut)      \
     X(xrUpdatePassthroughColorLutMETA,       inst && inst->ext.META_passthrough_color_lut)      \
     X(xrSetHandTrackingFrequencyHintMETA,    inst && inst->ext.META_hand_tracking_frequency_hint) \
+    X(xrAgenticRegisterExternalToolMETAX1,                    inst && inst->ext.METAX1_agentic_external_tool)   \
     X(xrEnumeratePassthroughCameraSourcePropertiesMETAX1,     inst && inst->ext.METAX1_passthrough_camera_data) \
     X(xrEnumeratePassthroughCameraSupportedResolutionsMETAX1, inst && inst->ext.METAX1_passthrough_camera_data) \
     X(xrGetPassthroughCameraIntrinsicsMETAX1,                 inst && inst->ext.METAX1_passthrough_camera_data) \

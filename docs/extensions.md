@@ -447,7 +447,7 @@ one needs a header from Meta or the layouts read from the binaries. Not in the t
 | `XR_METAX2_debug_utils_region_profiling` | no | S | profiling regions in the core SDK's plugin, also as `XR_METAX3_`; accept and ignore, or show in the UI |
 | `XR_METAX1_simulator_compositor_output_capture` | no | M | start, stop, capture the simulator's composited output (`xr*SimulatorCompositorOutputCaptureMETAX1`); what Meta's XR Operator layer uses to see the Meta XR Simulator, as `puppetxrctl screenshot` does |
 | `XR_METAX2_simulator_head_pose` | no | M | the simulator's head pose for the XR Operator layer, with an interaction profile `/interaction_profiles/meta/head_metax2`; as `puppetxrctl pose head` |
-| `XR_METAX1_agentic_external_tool` | no | n/a | `xrAgenticRegisterExternalToolMETAX1`, provided by Meta's XR Operator API layer (`XR_APILAYER_METAX_operator`), not by a runtime; puppetxr would run under that layer if it offered the two simulator extensions above |
+| `XR_METAX1_agentic_external_tool` | done | M | `xrAgenticRegisterExternalToolMETAX1`: the app's tools, listed and called through the control server (`list_app_tools`, `call_app_tool`; `docs/openxr.md`, Agentic external tools). On a headset Meta's XR Operator API layer provides it |
 | `XR_FB_common_events` | no | S | named in the core SDK's plugin, no function names |
 | `XR_FB_eye_tracking` | no | S | requested by the core SDK's OpenXR feature; an older name next to `XR_FB_eye_tracking_social` |
 | `XR_FB_hand_tracking_confidence` | no | S | requested by the core SDK's OpenXR feature; joint confidence for the FB hand extensions |

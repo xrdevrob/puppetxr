@@ -163,3 +163,29 @@ struct OXR_ControlHooks
 
 void             oxr_set_control_hooks (const OXR_ControlHooks& hooks);
 
+// XR_METAX1_agentic_external_tool tools of the live instance (docs/openxr.md, Agentic external
+// tools). All with the runtime lock held; the strings stay valid until it is released.
+struct OXR_AgenticToolInfo
+{
+    const char* name;
+    const char* description;
+    const char* schema;        // JSON schema of the parameters
+    b8          main_thread;   // the callback may run on the thread that created the instance
+    b8          render_thread; // or on the thread that ends frames; neither set: any thread
+};
+
+enum class OXR_AgenticCall : u8
+{
+    Done,        // out_result holds the callback's result
+    Unknown,     // no live instance or no tool of that name
+    WrongThread, // the tool asks for another thread; call again from there
+    Failed,      // the callback returned out_xr_result (an XrResult), or a result without a terminator
+    TooLarge,    // the callback asked for more than OXR_MAX_AGENTIC_RESULT bytes
+};
+
+u32              oxr_agentic_tool_count ();
+b8               oxr_agentic_tool_info  (u32 index, OXR_AgenticToolInfo& out_info);
+// Runs the app's callback with `parameters`, a JSON object, and the runtime lock released, so the
+// callback may call the runtime; out_result is the terminated result
+OXR_AgenticCall  oxr_agentic_tool_call  (const char* name, const char* parameters, Array<char>& out_result, i32& out_xr_result);
+

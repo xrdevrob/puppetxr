@@ -1,4 +1,5 @@
 #include "oxr.h"
+#include "oxr_internal.h"
 
 #include <gtest/gtest.h>
 #include <math.h>
@@ -1221,7 +1222,7 @@ struct ApiControlTest : ApiTest
         usize sent = 0;
         EXPECT_EQ(os_socket_send(client, line, cstr_length(line), sent), OS_SocketResult::Ok);
         EXPECT_EQ(os_socket_send(client, "\n", 1, sent), OS_SocketResult::Ok);
-        static char reply[8192];
+        static char reply[65536]; // app tool results pass one reply buffer
         usize       length = 0;
         const u64   start  = os_monotonic_ns();
         while (os_monotonic_ns() - start < 5000000000ull)
@@ -2729,4 +2730,147 @@ TEST_F(ApiControlTest, puppetxrctl_plays_gestures_and_waits_for_them)
     EXPECT_NE(sim_gesture_json(oxr_get_sim(), "puppetxr_api_my_fist"), nullptr);
     const char* inline_play[] = { "--target", target, "--json", "gesture", "play", good };
     EXPECT_EQ(run_ctl(*this, inline_play, 6, output, sizeof(output)), 0) << output;
+}
+
+//
+// App tools (XR_METAX1_agentic_external_tool) over the control server
+//
+
+namespace
+{
+
+struct ApiAgenticTool
+{
+    u32 pad;   // bytes of padding in the result, to pass one reply buffer
+    b8  fail;
+    u64 thread;
+};
+
+// Answers {"seen":<parameters>,"pad":"xxx..."}
+static XRAPI_ATTR XrResult XRAPI_CALL api_agentic_tool (char* result, uint32_t capacity, uint32_t* count_output, const char* parameters, void* user_data)
+{
+    ApiAgenticTool* tool = (ApiAgenticTool*)user_data;
+    tool->thread         = os_thread_current_id();
+    if (tool->fail)
+    {
+        *count_output = 0;
+        return XR_ERROR_VALIDATION_FAILURE;
+    }
+    const char* head   = "{\"seen\":";
+    const char* middle = ",\"pad\":\"";
+    const char* tail   = "\"}";
+    const usize length = cstr_length(head) + cstr_length(parameters) + cstr_length(middle) + tool->pad + cstr_length(tail);
+    *count_output      = (u32)length + 1;
+    if (!result || capacity == 0)
+    {
+        return XR_SUCCESS;
+    }
+    if (capacity < length + 1)
+    {
+        return XR_ERROR_SIZE_INSUFFICIENT;
+    }
+    usize at = cstr_format(result, capacity, "%s%s%s", head, parameters, middle);
+    for (u32 i = 0; i < tool->pad; i++)
+    {
+        result[at++] = 'x';
+    }
+    cstr_copy(result + at, capacity - at, tail);
+    return XR_SUCCESS;
+}
+
+struct ApiAgenticTest : ApiControlTest
+{
+    ApiAgenticTool probe = { .pad = 20000 };
+
+    void register_probe (const char* name, ApiAgenticTool* tool)
+    {
+        PFN_xrAgenticRegisterExternalToolMETAX1 register_tool = proc<PFN_xrAgenticRegisterExternalToolMETAX1>("xrAgenticRegisterExternalToolMETAX1");
+        ASSERT_NE(register_tool, nullptr);
+        OXR_AgenticExternalToolParameterMETAX1 text = { .type = (XrStructureType)OXR_TYPE_AGENTIC_EXTERNAL_TOOL_PARAMETER_METAX1, .paramType = (u32)OXR_AgenticType::String, .isRequired = XR_TRUE };
+        cstr_copy(text.paramName, sizeof(text.paramName), "text");
+        OXR_AgenticExternalToolRegisterInfoMETAX1 info = { .type = (XrStructureType)OXR_TYPE_AGENTIC_EXTERNAL_TOOL_REGISTER_INFO_METAX1, .toolParameterCount = 1, .toolParameters = &text, .toolCallback = api_agentic_tool, .toolCallbackInfoFlags = OXR_AGENTIC_MAIN_THREAD_BIT, .toolUserData = tool };
+        cstr_copy(info.toolName, sizeof(info.toolName), name);
+        cstr_copy(info.toolDescription, sizeof(info.toolDescription), "Probes the app");
+        ASSERT_EQ(register_tool(instance, &info), XR_SUCCESS);
+    }
+};
+
+} // namespace
+
+TEST_F(ApiAgenticTest, app_tools_are_listed_and_called_from_the_control_server)
+{
+    start("XR_METAX1_agentic_external_tool");
+    register_probe("probe", &probe);
+    connect();
+    hello();
+
+    JsonParser* reply = request("{\"id\":2,\"cmd\":\"list_app_tools\"}");
+    ASSERT_TRUE(reply_ok(reply));
+    const JsonValue tools = json_find(json_get_root(reply), "tools");
+    ASSERT_EQ(json_length(tools), 1u);
+    char name[32]    = {};
+    char type[16]    = {};
+    b8   main_thread = false;
+    json_find_string(json_at(tools, 0), "name", name, nullptr, sizeof(name));
+    json_find_string(json_find(json_at(tools, 0), "input_schema"), "type", type, nullptr, sizeof(type));
+    json_find_bool(json_at(tools, 0), "main_thread", main_thread);
+    EXPECT_STREQ(name, "probe");
+    EXPECT_STREQ(type, "object");
+    EXPECT_TRUE(main_thread);
+    json_release(reply);
+
+    reply = request("{\"id\":3,\"cmd\":\"call_app_tool\",\"tool\":\"probe\",\"arguments\":{\"text\":\"a\\\"b\\nc\"}}");
+    ASSERT_TRUE(reply_ok(reply));
+    static char result[32768];
+    ASSERT_TRUE(json_find_string(json_get_root(reply), "result", result, nullptr, sizeof(result)));
+    json_release(reply);
+    EXPECT_EQ(probe.thread, os_thread_current_id()) << "the thread that created the instance and runs frames";
+    JsonParser* inner = json_parse_from_string(result);
+    ASSERT_NE(inner, nullptr) << result;
+    char seen[16] = {};
+    json_find_string(json_find(json_get_root(inner), "seen"), "text", seen, nullptr, sizeof(seen));
+    EXPECT_STREQ(seen, "a\"b\nc");
+    usize pad = 0;
+    char* padding = (char*)os_memory_alloc(probe.pad + 1);
+    defer { os_memory_release(padding); };
+    json_find_string(json_get_root(inner), "pad", padding, &pad, probe.pad + 1);
+    EXPECT_EQ(pad, (usize)probe.pad);
+    json_release(inner);
+
+    expect_error("{\"id\":4,\"cmd\":\"call_app_tool\",\"tool\":\"nope\"}", "invalid_argument");
+    expect_error("{\"id\":5,\"cmd\":\"call_app_tool\",\"tool\":\"probe\",\"arguments\":[1]}", "invalid_argument");
+    expect_error("{\"id\":6,\"cmd\":\"call_app_tool\"}", "invalid_argument");
+    probe.fail = true;
+    expect_error("{\"id\":7,\"cmd\":\"call_app_tool\",\"tool\":\"probe\"}", "app_tool_failed");
+}
+
+TEST_F(ApiControlTest, app_tools_are_empty_without_the_extension)
+{
+    start();
+    connect();
+    hello();
+    JsonParser* reply = request("{\"id\":2,\"cmd\":\"list_app_tools\"}");
+    ASSERT_TRUE(reply_ok(reply));
+    EXPECT_EQ(json_length(json_find(json_get_root(reply), "tools")), 0u);
+    json_release(reply);
+    expect_error("{\"id\":3,\"cmd\":\"call_app_tool\",\"tool\":\"probe\"}", "invalid_argument");
+}
+
+TEST_F(ApiAgenticTest, puppetxrctl_lists_and_calls_app_tools)
+{
+    start("XR_METAX1_agentic_external_tool");
+    probe.pad = 3;
+    register_probe("probe", &probe);
+    char target[16];
+    cstr_format(target, sizeof(target), "%u", os_process_id());
+    char        output[4096];
+    const char* list[] = { "--target", target, "app-tools" };
+    EXPECT_EQ(run_ctl(*this, list, 3, output, sizeof(output)), 0) << output;
+    EXPECT_NE(cstr_find(output, "probe"), nullptr) << output;
+    EXPECT_NE(cstr_find(output, "Probes the app"), nullptr) << output;
+    const char* call[] = { "--target", target, "app-tool", "probe", "{\"text\":\"hi\"}" };
+    EXPECT_EQ(run_ctl(*this, call, 5, output, sizeof(output)), 0) << output;
+    EXPECT_STREQ(output, "{\"seen\":{\"text\":\"hi\"},\"pad\":\"xxx\"}\n") << "the app's result as it gave it";
+    const char* bad[] = { "--target", target, "app-tool", "probe", "[1]" };
+    EXPECT_NE(run_ctl(*this, bad, 5, output, sizeof(output)), 0) << output;
 }

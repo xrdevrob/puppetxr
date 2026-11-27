@@ -130,6 +130,8 @@ static const char* ctl_usage =
     "  drift                                tracking drift: where STAGE lies in the stage at creation, and its rate\n"
     "  drift <x y z> [yaw] | drift reset    move the tracking origin now, metres and degrees about +Y; the room stays\n"
     "  drift rate <x y z> [yaw]             drift every frame by m/s and degrees/s; drift rate 0 0 0 stops\n"
+    "  app-tools                            the tools the app registered (XR_METAX1_agentic_external_tool)\n"
+    "  app-tool <name> [json object]        call one with its arguments and print its result\n"
     "  exit                                 ask the app to end its session\n"
     "  send <json>                          one raw request\n"
     "  shell [once]                         commands or raw JSON lines from stdin, JSON replies on stdout;\n"
@@ -1373,6 +1375,20 @@ static b8 build_request (u32 count, const char* const* words, i32 id, char* out,
     {
         append(out, size, ",\"cmd\":\"request_exit\"");
     }
+    else if (cstr_equal(command, "app-tools") && count == 1)
+    {
+        append(out, size, ",\"cmd\":\"list_app_tools\"");
+    }
+    else if (cstr_equal(command, "app-tool") && (count == 2 || count == 3))
+    {
+        // The simulator checks the arguments are one JSON object
+        append(out, size, ",\"cmd\":\"call_app_tool\"");
+        append_string(out, size, "tool", words[1]);
+        if (count == 3)
+        {
+            append(out, size, ",\"arguments\":%s", words[2]);
+        }
+    }
     else
     {
         return false;
@@ -1414,6 +1430,27 @@ static void print_reply (const char* reply, b8 json)
         usize       length = 0;
         if (!ok || cstr_equal(key, "id") || cstr_equal(key, "ok") || !json_raw(member.value, text, length))
         {
+            continue;
+        }
+        // An app tool's result is the app's own JSON text, printed as it gave it
+        static char result[CTL_MAX_REPLY];
+        if (cstr_equal(key, "result") && json_as_string(member.value, result, nullptr, sizeof(result)))
+        {
+            os_print("%s\n", result);
+            printed++;
+            continue;
+        }
+        if (cstr_equal(key, "tools") && json_is_array(member.value))
+        {
+            for (u32 i = 0; i < json_length(member.value); i++)
+            {
+                char name[64]         = {};
+                char description[256] = {};
+                json_find_string(json_at(member.value, i), "name", name, nullptr, sizeof(name));
+                json_find_string(json_at(member.value, i), "description", description, nullptr, sizeof(description));
+                os_print("%-32s %s\n", name, description);
+            }
+            printed++;
             continue;
         }
         os_print("%s: %.*s\n", key, (int)length, text);

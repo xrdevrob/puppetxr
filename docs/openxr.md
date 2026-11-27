@@ -836,6 +836,31 @@ scaled to fit, as MRUK's `CalcSensorCropRegion` assumes.
 - `xrEnumeratePassthroughCameraSupportedFormatsMETAX1` is not offered (unknown parameters, never
   called). The API trace prints the functions and their structs (`src/oxr_trace.cpp`, `trace_previews`).
 
+## Agentic external tools
+
+`XR_METAX1_agentic_external_tool` lets an app register tools that agents call by name with JSON
+parameters. On a headset Meta's XR Operator API layer provides it; puppetxr provides it as a
+runtime, so the same tools answer under the simulator, through the control server
+(`list_app_tools`, `call_app_tool`, `docs/control-cli.md`). No public header: the structs in
+`src/oxr_internal.h` are the extension's layouts (structure types from 1000679000).
+
+- `xrAgenticRegisterExternalToolMETAX1` validates everything before it stores anything: names and
+  descriptions terminated within their arrays, a callback, known thread bits, at most
+  `OXR_MAX_AGENTIC_PARAMETERS` parameters with unique names and known types, an array's item type,
+  an object's properties a JSON object. A name already registered on the instance is
+  `XR_ERROR_VALIDATION_FAILURE`, as the extension requires; more than `OXR_MAX_AGENTIC_TOOLS` is
+  `XR_ERROR_LIMIT_REACHED`. Tools live until the instance goes.
+- Each tool keeps its parameters as a JSON schema (`{"type":"object","properties":...,"required":[...]}`),
+  built at registration, which `list_app_tools` passes on.
+- The callback's thread bits are honoured: the application main thread is the one that called
+  `xrCreateInstance`, the rendering thread the last to call `xrEndFrame`; no bit means any thread.
+  The control server tries a call in every poll (`xrWaitFrame`, `xrPollEvent`) and runs it on the
+  first poll from an allowed thread (`oxr_agentic_tool_call` answers `WrongThread` otherwise).
+- The callback runs with the runtime lock released, so it may call the runtime. It follows the
+  two-call idiom: a size query, then the call with a buffer of that size, once more after
+  `XR_ERROR_SIZE_INSUFFICIENT`. A result must be terminated and at most `OXR_MAX_AGENTIC_RESULT`
+  bytes; anything else fails the call with the callback's `XrResult`.
+
 ## Extensions implemented
 
 `XR_MND_headless`, `XR_EXT_local_floor`, `XR_KHR_locate_spaces`, `XR_KHR_vulkan_enable`,
@@ -870,7 +895,7 @@ FB and META, sections above and below: `XR_FB_touch_controller_pro`, `XR_META_to
 `XR_EXTX1_event_channel` (preview), `XR_FB_composition_layer_depth_test`, `XR_FB_foveation`,
 `XR_FB_foveation_configuration`, `XR_META_foveation_eye_tracked`,
 `XR_FB_composition_layer_alpha_blend`, `XR_META_passthrough_color_lut`,
-`XR_METAX1_passthrough_camera_data` (unpublished).
+`XR_METAX1_passthrough_camera_data` (unpublished), `XR_METAX1_agentic_external_tool` (unpublished).
 Status of every registry extension: `docs/extensions.md`.
 
 OpenGL and OpenGL ES (`src/oxr_gl.cpp`, render backend in `docs/compositor.md`):
