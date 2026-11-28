@@ -14602,13 +14602,15 @@ TEST_F(OxrCurvedLayerTest, rejections_are_logged_once_per_check)
     const XrSpace                       view_space = reference_space(XR_REFERENCE_SPACE_TYPE_VIEW);
     XrCompositionLayerCylinderKHR       cylinder   = { .type = XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR, .space = view_space, .eyeVisibility = (XrEyeVisibility)7, .subImage = { .swapchain = swapchain, .imageRect = { { 0, 0 }, { 32, 32 } } }, .pose = { { 0, 0, 0, 1 }, { 0, 0, 0 } }, .radius = 1.0f, .centralAngle = 1.0f, .aspectRatio = 1.0f };
     const XrCompositionLayerBaseHeader* layers[1]  = { (XrCompositionLayerBaseHeader*)&cylinder };
-    const u32                           checks     = count_log_lines("eye_visibility_valid(visibility)");
-    const u32                           frames     = count_log_lines("xrEndFrame rejected layer");
+    // Each line is logged once per process, so an earlier test in the same process may already have
+    // logged it, and the 512-line log history may have dropped it since: whether the first rejection
+    // logs is up to the test order, so only the second rejection, which must log nothing, is checked
     EXPECT_EQ(end_frame(layers, 1), XR_ERROR_VALIDATION_FAILURE);
+    const u32 checks = count_log_lines("eye_visibility_valid(visibility)");
+    const u32 frames = count_log_lines("xrEndFrame rejected layer");
     EXPECT_EQ(end_frame(layers, 1), XR_ERROR_VALIDATION_FAILURE);
-    EXPECT_EQ(count_log_lines("eye_visibility_valid(visibility)"), checks + (checks == 0 ? 1u : 0u));
-    EXPECT_EQ(count_log_lines("xrEndFrame rejected layer"), frames + (frames == 0 ? 1u : 0u));
-    EXPECT_GE(count_log_lines("eye_visibility_valid(visibility)"), 1u);
+    EXPECT_EQ(count_log_lines("eye_visibility_valid(visibility)"), checks);
+    EXPECT_EQ(count_log_lines("xrEndFrame rejected layer"), frames);
 }
 
 TEST_F(OxrVulkanTest, curved_layers_need_their_extensions)
