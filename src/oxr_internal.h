@@ -1304,6 +1304,7 @@ struct OXR_Runtime
 
     REC_Writer*                recorder = {};
     OXR_FrameCapture*          frame_capture = {}; // frame capture to PNGs (docs/control-cli.md, Frame capture), null when off
+    OXR_CaptureStatus          capture_last  = {}; // the counts of the last capture that stopped
     char                       record_path[OS_MAX_PATH] = {};
     REC_Recording*             replay = {};
     u64                        replay_cursor = {};

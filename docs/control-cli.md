@@ -175,7 +175,8 @@ each `name` and `bytes`, and `builtin`, the built-in names), and
 `capture_start` (`path`, `every` default 1; `busy` while one runs) and `capture_stop` (replies
 `captured`; `invalid_argument` when none runs).
 `status` reports `paused`, `control_mode` (empty in a profile of another name), `profile`, and
-`capturing`, `captured_frames`, `capture_written`, `capture_failed`.
+`capturing`, `captured_frames`, `capture_written`, `capture_failed` (after a capture stops, its
+counts until the next one starts).
 
 ## Frame capture
 

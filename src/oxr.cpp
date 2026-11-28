@@ -3295,6 +3295,7 @@ static b8 capture_stop_locked (OXR_Runtime* rt)
     {
         LOG_INFO("Captured %u frames to %s", written, cap->dir);
     }
+    rt->capture_last = { .active = false, .every = cap->every, .captured = cap->captured, .written = written, .failed = failed };
     destroy_capture(cap);
     return failed == 0;
 }
@@ -4330,7 +4331,7 @@ OXR_CaptureStatus oxr_capture_status ()
     const OXR_FrameCapture* cap = runtime()->frame_capture;
     if (!cap)
     {
-        return {};
+        return runtime()->capture_last;
     }
     return { .active   = true,
              .every    = cap->every,

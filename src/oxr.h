@@ -71,6 +71,7 @@ struct OXR_CaptureStatus
 };
 b8                oxr_capture_start  (const char* dir, u32 every);
 b8                oxr_capture_stop   ();
+// While none runs, the counts of the last capture that stopped (zero before the first)
 OXR_CaptureStatus oxr_capture_status ();
 void             oxr_request_exit   ();
 

@@ -6628,7 +6628,11 @@ TEST_F(OxrCaptureTest, the_environment_captures_every_nth_frame_until_stopped)
     EXPECT_TRUE(status.active);
     EXPECT_EQ(status.every, 2u);
     EXPECT_TRUE(oxr_capture_stop()) << "writes the queued frames";
-    EXPECT_FALSE(oxr_capture_status().active);
+    const OXR_CaptureStatus after = oxr_capture_status();
+    EXPECT_FALSE(after.active);
+    EXPECT_EQ(after.captured, status.captured) << "status keeps the stopped capture's counts";
+    EXPECT_EQ(after.written, status.captured);
+    EXPECT_EQ(after.failed, 0u);
     u32 found = 0;
     for (u64 f = 1; f <= last; f++)
     {
