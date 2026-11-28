@@ -3134,6 +3134,223 @@ static b8 record_stop_locked (OXR_Runtime* rt)
     return ok;
 }
 
+// Frame capture (oxr.h). One producer, the app's frame loop under the runtime lock, and a few
+// writer threads, which never take that lock: a frame takes a free slot, reads the target into it
+// and queues it; a writer takes the oldest queued slot, encodes it and frees it. Writers finish
+// out of order, so free slots are a list, not a ring.
+static constexpr u32 OXR_CAPTURE_SLOTS   = 8;
+static constexpr u32 OXR_CAPTURE_WRITERS = 4;
+
+static void note_frame_read ();
+
+struct OXR_FrameCapture
+{
+    char          dir[OS_MAX_PATH];
+    u32           every;
+    u32           width;  // of the first captured frame; the slots are this size
+    u32           height;
+    u8*           pixels[OXR_CAPTURE_SLOTS];
+    u64           frames[OXR_CAPTURE_SLOTS];
+    u32           free_list[OXR_CAPTURE_SLOTS]; // slot indices, guarded by mutex
+    u32           free_count;
+    u32           queue[OXR_CAPTURE_SLOTS];     // filled slots, oldest first, guarded by mutex
+    u32           queue_start;
+    u32           queue_count;
+    u64           captured;                     // the frame loop's own count
+    OS_Mutex*     mutex;
+    OS_Semaphore* free_slots;
+    OS_Semaphore* ready;
+    OS_Thread*    writers[OXR_CAPTURE_WRITERS];
+    OS_Atomic32   written;
+    OS_Atomic32   failed;
+};
+
+static i32 capture_writer (void* user)
+{
+    OXR_FrameCapture* cap = (OXR_FrameCapture*)user;
+    for (;;)
+    {
+        os_semaphore_wait(cap->ready);
+        os_mutex_lock(cap->mutex);
+        if (cap->queue_count == 0)
+        {
+            // Only stopping wakes a writer with nothing queued
+            os_mutex_unlock(cap->mutex);
+            return 0;
+        }
+        const u32 slot   = cap->queue[cap->queue_start];
+        cap->queue_start = (cap->queue_start + 1) % OXR_CAPTURE_SLOTS;
+        cap->queue_count--;
+        os_mutex_unlock(cap->mutex);
+
+        char path[OS_MAX_PATH];
+        cstr_format(path, sizeof(path), "%s/frame_%08llu.png", cap->dir, (unsigned long long)cap->frames[slot]);
+        const b8 ok = comp_write_png(path, cap->pixels[slot], cap->width, cap->height);
+        os_atomic_add(ok ? &cap->written : &cap->failed, 1);
+
+        os_mutex_lock(cap->mutex);
+        cap->free_list[cap->free_count++] = slot;
+        os_mutex_unlock(cap->mutex);
+        os_semaphore_signal(cap->free_slots);
+    }
+}
+
+static void destroy_capture (OXR_FrameCapture* cap)
+{
+    for (u8* pixels : cap->pixels)
+    {
+        if (pixels)
+        {
+            os_memory_release(pixels);
+        }
+    }
+    if (cap->free_slots)
+    {
+        os_semaphore_destroy(cap->free_slots);
+    }
+    if (cap->ready)
+    {
+        os_semaphore_destroy(cap->ready);
+    }
+    if (cap->mutex)
+    {
+        os_mutex_destroy(cap->mutex);
+    }
+    os_memory_release(cap);
+}
+
+static b8 capture_start_locked (OXR_Runtime* rt, const char* dir, u32 every)
+{
+    if (rt->frame_capture || !dir || !dir[0] || cstr_length(dir) >= OS_MAX_PATH - 24)
+    {
+        return false;
+    }
+    if (!os_create_directories(dir))
+    {
+        LOG_ERROR("Cannot create %s", dir);
+        return false;
+    }
+    OXR_FrameCapture* cap = (OXR_FrameCapture*)os_memory_alloc(sizeof(OXR_FrameCapture));
+    *cap                  = {};
+    cstr_copy(cap->dir, sizeof(cap->dir), dir);
+    cap->every      = every ? every : 1;
+    cap->free_slots = os_semaphore_create(OXR_CAPTURE_SLOTS);
+    cap->ready      = os_semaphore_create(0);
+    cap->mutex      = os_mutex_create();
+    for (u32 i = 0; i < OXR_CAPTURE_SLOTS; i++)
+    {
+        cap->free_list[i] = i;
+    }
+    cap->free_count = OXR_CAPTURE_SLOTS;
+    u32 started     = 0;
+    while (cap->free_slots && cap->ready && cap->mutex && started < OXR_CAPTURE_WRITERS &&
+           (cap->writers[started] = os_thread_create("puppetxr capture", capture_writer, cap)) != nullptr)
+    {
+        started++;
+    }
+    if (started < OXR_CAPTURE_WRITERS)
+    {
+        LOG_ERROR("Frame capture: the writer threads did not start");
+        for (u32 i = 0; i < started; i++)
+        {
+            os_semaphore_signal(cap->ready); // nothing is queued, so each wake ends a writer
+        }
+        for (u32 i = 0; i < started; i++)
+        {
+            os_thread_join(cap->writers[i]);
+        }
+        destroy_capture(cap);
+        return false;
+    }
+    rt->frame_capture = cap;
+    LOG_INFO("Capturing every %u frame%s to %s", cap->every, cap->every == 1 ? "" : "s", dir);
+    return true;
+}
+
+// Writes the frames still queued, then ends the writer
+static b8 capture_stop_locked (OXR_Runtime* rt)
+{
+    OXR_FrameCapture* cap = rt->frame_capture;
+    if (!cap)
+    {
+        return false;
+    }
+    rt->frame_capture = nullptr;
+    // One extra wake per writer: the queue drains first, then each wake finds it empty and ends one
+    for (u32 i = 0; i < OXR_CAPTURE_WRITERS; i++)
+    {
+        os_semaphore_signal(cap->ready);
+    }
+    for (OS_Thread* writer : cap->writers)
+    {
+        os_thread_join(writer);
+    }
+    const u32 written = (u32)os_atomic_load(&cap->written);
+    const u32 failed  = (u32)os_atomic_load(&cap->failed);
+    if (failed)
+    {
+        LOG_ERROR("Captured %u frames to %s, %u failed", written, cap->dir, failed);
+    }
+    else
+    {
+        LOG_INFO("Captured %u frames to %s", written, cap->dir);
+    }
+    destroy_capture(cap);
+    return failed == 0;
+}
+
+static void capture_frame_locked (OXR_Runtime* rt, const COMP_Compositor* compositor, u64 frame)
+{
+    OXR_FrameCapture* cap = rt->frame_capture;
+    if (!cap || !compositor || frame % cap->every != 0)
+    {
+        return;
+    }
+    u32 width  = 0;
+    u32 height = 0;
+    comp_target_size(compositor, width, height);
+    if (width == 0 || height == 0)
+    {
+        return;
+    }
+    const usize size = (usize)width * height * 4;
+    if (!cap->pixels[0])
+    {
+        for (u8*& pixels : cap->pixels)
+        {
+            pixels = (u8*)os_memory_alloc(size);
+        }
+        cap->width  = width;
+        cap->height = height;
+    }
+    if (width != cap->width || height != cap->height)
+    {
+        os_atomic_add(&cap->failed, 1);
+        return;
+    }
+    os_semaphore_wait(cap->free_slots);
+    os_mutex_lock(cap->mutex);
+    const u32 slot = cap->free_list[--cap->free_count];
+    os_mutex_unlock(cap->mutex);
+    note_frame_read();
+    if (!comp_read_target(compositor, cap->pixels[slot], size))
+    {
+        os_atomic_add(&cap->failed, 1);
+        os_mutex_lock(cap->mutex);
+        cap->free_list[cap->free_count++] = slot;
+        os_mutex_unlock(cap->mutex);
+        os_semaphore_signal(cap->free_slots);
+        return;
+    }
+    cap->frames[slot] = frame;
+    cap->captured++;
+    os_mutex_lock(cap->mutex);
+    cap->queue[(cap->queue_start + cap->queue_count) % OXR_CAPTURE_SLOTS] = slot;
+    cap->queue_count++;
+    os_mutex_unlock(cap->mutex);
+    os_semaphore_signal(cap->ready);
+}
+
 // After a replay the store on disk is the truth again, not the recorded one
 static void reload_store_locked (OXR_Runtime* rt)
 {
@@ -3764,6 +3981,7 @@ static b8 destroy_instance (OXR_InstanceHandle handle)
     {
         rt->live_instance = {};
         record_stop_locked(rt);
+        capture_stop_locked(rt);
         replay_stop_locked(rt);
         sim_destroy(rt->sim);
         rt->sim = nullptr;
@@ -4092,6 +4310,33 @@ b8 oxr_record_stop ()
 {
     const OXR_Lock lock(__func__);
     return record_stop_locked(runtime());
+}
+
+b8 oxr_capture_start (const char* dir, u32 every)
+{
+    const OXR_Lock lock(__func__);
+    return capture_start_locked(runtime(), dir, every);
+}
+
+b8 oxr_capture_stop ()
+{
+    const OXR_Lock lock(__func__);
+    return capture_stop_locked(runtime());
+}
+
+OXR_CaptureStatus oxr_capture_status ()
+{
+    const OXR_Lock          lock(__func__);
+    const OXR_FrameCapture* cap = runtime()->frame_capture;
+    if (!cap)
+    {
+        return {};
+    }
+    return { .active   = true,
+             .every    = cap->every,
+             .captured = cap->captured,
+             .written  = (u64)os_atomic_load(&cap->written),
+             .failed   = (u64)os_atomic_load(&cap->failed) };
 }
 
 b8 oxr_replay_start (const char* path)
@@ -4950,6 +5195,10 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateInstance (const XrInstanceCrea
     if (config.record_path[0])
     {
         record_start_locked(rt, config.record_path);
+    }
+    if (config.capture_dir[0])
+    {
+        capture_start_locked(rt, config.capture_dir, config.capture_every);
     }
     if (config.profile_path[0] && !os_profile_active())
     {
@@ -7520,6 +7769,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrEndFrame (XrSession session, const X
         output_path(path, sizeof(path), "puppetxr_frame", frame, "png");
         comp_save_png(sess->compositor, path);
     }
+    capture_frame_locked(rt, sess->compositor, frame);
     if (config.exit_at_frame != 0 && frame >= config.exit_at_frame && !sess->exit_requested)
     {
         LOG_INFO("Requesting session exit at frame %llu", (unsigned long long)frame);

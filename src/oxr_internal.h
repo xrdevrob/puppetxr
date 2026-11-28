@@ -1096,6 +1096,7 @@ struct OXR_DepthSwapchain
 };
 
 struct OXR_DepthTracer;
+struct OXR_FrameCapture;
 
 struct OXR_Raycaster
 {
@@ -1302,6 +1303,7 @@ struct OXR_Runtime
     b8                         welcome_dismissed = {}; // remembered in state.json
 
     REC_Writer*                recorder = {};
+    OXR_FrameCapture*          frame_capture = {}; // frame capture to PNGs (docs/control-cli.md, Frame capture), null when off
     char                       record_path[OS_MAX_PATH] = {};
     REC_Recording*             replay = {};
     u64                        replay_cursor = {};

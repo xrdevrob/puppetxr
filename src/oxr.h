@@ -56,6 +56,22 @@ b8               oxr_record_stop    ();
 b8               oxr_replay_start   (const char* path);
 void             oxr_replay_stop    ();
 OXR_RecordStatus oxr_record_status  ();
+
+// Frame capture: the composited frame (what a screenshot shows) of every `every`th frame as
+// <dir>/frame_<sim frame index, 8 digits>.png, encoded on writer threads. A frame waits for a
+// free buffer rather than being dropped, so the capture is complete; that costs wall time, never
+// simulated time. Stopping writes the frames still queued.
+struct OXR_CaptureStatus
+{
+    b8  active;
+    u32 every;
+    u64 captured; // frames read back
+    u64 written;  // PNGs written
+    u64 failed;   // frames read back or written in vain, and frames of another size than the first
+};
+b8                oxr_capture_start  (const char* dir, u32 every);
+b8                oxr_capture_stop   ();
+OXR_CaptureStatus oxr_capture_status ();
 void             oxr_request_exit   ();
 
 // The controller type is fixed for a recording, so changing it fails while recording or replaying

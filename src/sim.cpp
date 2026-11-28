@@ -3502,10 +3502,15 @@ b8 sim_parse_config (SIM_Config& config, const char* json)
     {
         config.exit_at_frame = frame;
     }
+    if (json_find_uint(root, "capture_every", frame))
+    {
+        config.capture_every = frame;
+    }
 
     json_find_string(root, "record", config.record_path, nullptr, sizeof(config.record_path), config.record_path);
     json_find_string(root, "replay", config.replay_path, nullptr, sizeof(config.replay_path), config.replay_path);
     json_find_string(root, "screenshot_dir", config.screenshot_dir, nullptr, sizeof(config.screenshot_dir), config.screenshot_dir);
+    json_find_string(root, "capture_dir", config.capture_dir, nullptr, sizeof(config.capture_dir), config.capture_dir);
     json_find_string(root, "profile", config.profile_path, nullptr, sizeof(config.profile_path), config.profile_path);
     json_find_string(root, "rooms_dir", config.rooms_dir, nullptr, sizeof(config.rooms_dir), config.rooms_dir);
     config.room_explicit = config.room_explicit || json_is_valid(json_find(root, "room"));
@@ -3772,6 +3777,14 @@ void sim_apply_env (SIM_Config& config)
     if (const char* value = os_env("PUPPETXR_EXIT_AT"))
     {
         config.exit_at_frame = parse_u64(value);
+    }
+    if (const char* value = os_env("PUPPETXR_CAPTURE_DIR"))
+    {
+        cstr_copy(config.capture_dir, sizeof(config.capture_dir), value);
+    }
+    if (const char* value = os_env("PUPPETXR_CAPTURE_EVERY"))
+    {
+        config.capture_every = (u32)parse_u64(value);
     }
     if (const char* value = os_env("PUPPETXR_ROOM"))
     {

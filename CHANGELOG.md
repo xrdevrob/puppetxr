@@ -7,6 +7,7 @@ config start with **Breaking:**.
 
 ## Unreleased
 
+- Frame capture: the composited frame of every frame, or every Nth, written as PNGs by writer threads of its own, headless too, so an app's video needs no window or screen recording; `PUPPETXR_CAPTURE_DIR` and `PUPPETXR_CAPTURE_EVERY`, `puppetxrctl capture start|stop`, and capture progress in `status` (`docs/control-cli.md`, Frame capture).
 - A logo: in the README, and as the mirror window's icon on Windows and X11.
 - Arch Linux packages in the AUR: `puppetxr`, `puppetxr-bin` and `puppetxr-git`; the README lists how to install on each platform.
 

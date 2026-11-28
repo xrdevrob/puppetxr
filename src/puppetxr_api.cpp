@@ -1839,6 +1839,11 @@ static PUPPETXR_Result command_status (const JsonValue&, API_Reply& reply, API_C
     reply_u64(reply, "replay_frame", status.replay_frame);
     reply_u64(reply, "replay_total", status.replay_total);
     reply_u64(reply, "divergences", status.divergences);
+    const OXR_CaptureStatus capture = oxr_capture_status();
+    reply_bool(reply, "capturing", capture.active);
+    reply_u64(reply, "captured_frames", capture.captured);
+    reply_u64(reply, "capture_written", capture.written);
+    reply_u64(reply, "capture_failed", capture.failed);
     reply_string(reply, "controller", sim_controller_name((SIM_Controller)status.controller));
     reply_string(reply, "room", room);
     reply_bool(reply, "controls", oxr_get_sim() && sim_controls_enabled(oxr_get_sim()));
@@ -2046,6 +2051,40 @@ static PUPPETXR_Result command_screenshot (const JsonValue& request, API_Reply& 
 static PUPPETXR_Result command_record_start (const JsonValue& request, API_Reply&, API_Client&)
 {
     return request_path(request, api_record_start);
+}
+
+// Frame capture (docs/control-cli.md): "path" the directory, "every" frames between captures
+static PUPPETXR_Result command_capture_start (const JsonValue& request, API_Reply&, API_Client&)
+{
+    char path[OS_MAX_PATH] = {};
+    u32  every             = 1;
+    if (!json_find_string(request, "path", path, nullptr, sizeof(path)) || !path[0])
+    {
+        return PUPPETXR_ERROR_INVALID_ARGUMENT;
+    }
+    json_find_uint(request, "every", every, 1);
+    if (!oxr_get_sim())
+    {
+        return PUPPETXR_ERROR_NO_INSTANCE;
+    }
+    if (oxr_capture_status().active)
+    {
+        return PUPPETXR_ERROR_BUSY;
+    }
+    return oxr_capture_start(path, every) ? PUPPETXR_SUCCESS : PUPPETXR_ERROR_IO;
+}
+
+// Replies once the queued frames are written, with how many were
+static PUPPETXR_Result command_capture_stop (const JsonValue&, API_Reply& reply, API_Client&)
+{
+    const OXR_CaptureStatus status = oxr_capture_status();
+    if (!status.active)
+    {
+        return PUPPETXR_ERROR_INVALID_ARGUMENT;
+    }
+    const b8                ok    = oxr_capture_stop();
+    reply_u64(reply, "captured", status.captured);
+    return ok ? PUPPETXR_SUCCESS : PUPPETXR_ERROR_IO;
 }
 
 static PUPPETXR_Result command_record_stop (const JsonValue&, API_Reply&, API_Client&)
@@ -3039,6 +3078,8 @@ const static struct
     { "recenter",        command_recenter },
     { "set_mirror_view", command_set_mirror_view },
     { "screenshot",      command_screenshot },
+    { "capture_start",   command_capture_start },
+    { "capture_stop",    command_capture_stop },
     { "record_start",    command_record_start },
     { "record_stop",     command_record_stop },
     { "replay_start",    command_replay_start },

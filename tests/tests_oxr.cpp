@@ -6583,6 +6583,91 @@ TEST_F(OxrScreenshotDirTest, a_missing_screenshot_directory_is_created)
     EXPECT_TRUE(os_file_exists(path));
 }
 
+// Frame capture (docs/control-cli.md, Frame capture): PUPPETXR_CAPTURE_DIR from the first frame,
+// every PUPPETXR_CAPTURE_EVERY frames, frames named by their sim frame index
+struct OxrCaptureTest : OxrVulkanTest
+{
+    char dir[OS_MAX_PATH] = {};
+
+    void SetUp () override
+    {
+        // One directory per test: ctest runs them in parallel
+        cstr_format(dir, sizeof(dir), "%s/puppetxr_capture_%s", temp_dir(),
+                    ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        os_delete_tree(dir);
+        os_set_env("PUPPETXR_CAPTURE_DIR", dir);
+        os_set_env("PUPPETXR_CAPTURE_EVERY", "2");
+        OxrVulkanTest::SetUp();
+        os_unset_env("PUPPETXR_CAPTURE_DIR");
+        os_unset_env("PUPPETXR_CAPTURE_EVERY");
+    }
+
+    void TearDown () override
+    {
+        OxrVulkanTest::TearDown();
+        os_delete_tree(dir);
+    }
+
+    void frame_path (char* out, usize size, u64 frame_index) const
+    {
+        cstr_format(out, size, "%s/frame_%08llu.png", dir, (unsigned long long)frame_index);
+    }
+};
+
+TEST_F(OxrCaptureTest, the_environment_captures_every_nth_frame_until_stopped)
+{
+    create_vulkan();
+    create_vulkan_session();
+    begin_session();
+    for (u32 i = 0; i < 6; i++)
+    {
+        frame();
+    }
+    const u64               last   = sim_frame_index(oxr_get_sim());
+    const OXR_CaptureStatus status = oxr_capture_status();
+    EXPECT_TRUE(status.active);
+    EXPECT_EQ(status.every, 2u);
+    EXPECT_TRUE(oxr_capture_stop()) << "writes the queued frames";
+    EXPECT_FALSE(oxr_capture_status().active);
+    u32 found = 0;
+    for (u64 f = 1; f <= last; f++)
+    {
+        char path[OS_MAX_PATH];
+        frame_path(path, sizeof(path), f);
+        EXPECT_EQ(os_file_exists(path), f % 2 == 0) << "frame " << f;
+        found += os_file_exists(path) ? 1 : 0;
+    }
+    EXPECT_EQ(found, status.captured);
+    EXPECT_GT(found, 0u);
+}
+
+TEST_F(OxrCaptureTest, a_captured_frame_is_byte_identical_to_its_screenshot)
+{
+    create_vulkan();
+    create_vulkan_session();
+    begin_session();
+    EXPECT_TRUE(oxr_capture_stop());
+    EXPECT_FALSE(oxr_capture_stop()) << "nothing left to stop";
+    EXPECT_TRUE(oxr_capture_start(dir, 1));
+    EXPECT_FALSE(oxr_capture_start(dir, 1)) << "one capture at a time";
+    for (u32 i = 0; i < 3; i++)
+    {
+        frame();
+    }
+    const u64 last = sim_frame_index(oxr_get_sim());
+    EXPECT_EQ(oxr_capture_status().captured, 3u);
+    ASSERT_TRUE(oxr_capture_stop());
+
+    char shot[OS_MAX_PATH];
+    cstr_format(shot, sizeof(shot), "%s/screenshot.png", dir);
+    ASSERT_TRUE(oxr_save_screenshot(shot));
+    char captured[OS_MAX_PATH];
+    frame_path(captured, sizeof(captured), last);
+    usize size = 0;
+    EXPECT_TRUE(files_equal(captured, shot, size)) << captured;
+    EXPECT_GT(size, 0u);
+}
+
 // Unity: the render thread runs the frame loop while the main thread polls events and queries
 // input; on exit the main thread sees STOPPING, stops the render thread and ends the session
 TEST_F(OxrThreadTest, unity_queries_input_on_the_main_thread_while_the_render_thread_runs_frames)

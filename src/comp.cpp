@@ -1596,14 +1596,19 @@ b8 comp_save_png (const COMP_Compositor* comp, const char* path)
     const usize size   = (usize)comp->width * comp->height * 4;
     u8*         pixels = (u8*)os_memory_alloc(size);
     defer { os_memory_release(pixels); };
-    if (!comp_read_target(comp, pixels, size))
+    if (!comp_read_target(comp, pixels, size) || !comp_write_png(path, pixels, comp->width, comp->height))
     {
         return false;
     }
+    LOG_INFO("Screenshot written to %s", path);
+    return true;
+}
 
+b8 comp_write_png (const char* path, const u8* rgba, u32 width, u32 height)
+{
     COMP_PngWriter writer = {};
     defer { writer.bytes.release(); };
-    if (!stbi_write_png_to_func(png_write, &writer, (int)comp->width, (int)comp->height, 4, pixels, (int)comp->width * 4))
+    if (!stbi_write_png_to_func(png_write, &writer, (int)width, (int)height, 4, rgba, (int)width * 4))
     {
         LOG_ERROR("PNG encoding failed for %s", path);
         return false;
@@ -1613,7 +1618,6 @@ b8 comp_save_png (const COMP_Compositor* comp, const char* path)
         LOG_ERROR("Cannot write %s", path);
         return false;
     }
-    LOG_INFO("Screenshot written to %s", path);
     return true;
 }
 
