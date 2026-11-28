@@ -1844,6 +1844,7 @@ static PUPPETXR_Result command_status (const JsonValue&, API_Reply& reply, API_C
     reply_u64(reply, "captured_frames", capture.captured);
     reply_u64(reply, "capture_written", capture.written);
     reply_u64(reply, "capture_failed", capture.failed);
+    reply_string(reply, "capture_format", sim_image_format_name(capture.format));
     reply_string(reply, "controller", sim_controller_name((SIM_Controller)status.controller));
     reply_string(reply, "room", room);
     reply_bool(reply, "controls", oxr_get_sim() && sim_controls_enabled(oxr_get_sim()));
@@ -2053,16 +2054,23 @@ static PUPPETXR_Result command_record_start (const JsonValue& request, API_Reply
     return request_path(request, api_record_start);
 }
 
-// Frame capture (docs/control-cli.md): "path" the directory, "every" frames between captures
+// Frame capture (docs/control-cli.md): "path" the directory, "every" frames between captures,
+// "format" png (default) or qoi
 static PUPPETXR_Result command_capture_start (const JsonValue& request, API_Reply&, API_Client&)
 {
-    char path[OS_MAX_PATH] = {};
-    u32  every             = 1;
+    char            path[OS_MAX_PATH] = {};
+    u32             every             = 1;
+    char            name[8]           = {};
+    SIM_ImageFormat format            = SIM_ImageFormat::Png;
     if (!json_find_string(request, "path", path, nullptr, sizeof(path)) || !path[0])
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
     json_find_uint(request, "every", every, 1);
+    if (json_find_string(request, "format", name, nullptr, sizeof(name)) && !sim_image_format_from_name(name, format))
+    {
+        return PUPPETXR_ERROR_INVALID_ARGUMENT;
+    }
     if (!oxr_get_sim())
     {
         return PUPPETXR_ERROR_NO_INSTANCE;
@@ -2071,7 +2079,7 @@ static PUPPETXR_Result command_capture_start (const JsonValue& request, API_Repl
     {
         return PUPPETXR_ERROR_BUSY;
     }
-    return oxr_capture_start(path, every) ? PUPPETXR_SUCCESS : PUPPETXR_ERROR_IO;
+    return oxr_capture_start(path, every, format) ? PUPPETXR_SUCCESS : PUPPETXR_ERROR_IO;
 }
 
 // Replies once the queued frames are written, with how many were

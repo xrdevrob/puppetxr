@@ -77,7 +77,7 @@ puppetxrctl [--target <pid|app|host:port>] [--json] [--timeout <ms>] <command> [
 | `step <frames>` | run exactly that many frames, then stay paused; replies once they ran |
 | `frame fault wait\|begin\|locate\|end <XrResult> [count]` | the next frame calls (default 1) of `xrWaitFrame`, `xrBeginFrame`, `xrLocateViews` or `xrEndFrame` fail with that `XrResult`, an error the call may return, e.g. -2 runtime failure, -17 session lost; count 0 clears (`set_frame_fault`, `docs/openxr.md`, Frame faults). The server answers in `xrWaitFrame` and `xrPollEvent`, so a wait fault may fail the wait that answered it |
 | `record start <path>`, `record stop`, `replay start <path>`, `replay stop` | as in the C API |
-| `capture start <dir> [every]`, `capture stop` | frame capture: the composited frame of every frame, or every Nth, as PNGs in `dir` (Frame capture below); `stop` replies once the queued frames are written |
+| `capture start <dir> [every] [png\|qoi]`, `capture stop` | frame capture: the composited frame of every frame, or every Nth, as PNG or QOI files in `dir` (Frame capture below); `stop` replies once the queued frames are written |
 | `controller [meta_touch_plus\|meta_touch_pro\|oculus_touch\|khr_simple]` | get or set |
 | `hand left\|right [controller\|hand]` | get or set what tracks the hand (`get_hand_source`, `set_hand_source`); a tracked hand pinches with `input <hand> trigger/value`, grabs with `squeeze/value` |
 | `body` | the 84 body tracking joints: name, position and orientation in stage space, tracked, confidence (`get_body_joints`, `docs/body-tracking.md`) |
@@ -172,19 +172,19 @@ removes the drift), `set_tracking_drift_rate` (`velocity`, `yaw_rate`; each opti
 to change), `remove_prop` (`prop`), `load_model` (`name`, `path`), `get_models` (replies `models`,
 each `name` and `bytes`, and `builtin`, the built-in names), and
 `wait_frames` (`frames`; replies with the frame reached), `pause`, `resume`, `step` (`frames`),
-`capture_start` (`path`, `every` default 1; `busy` while one runs) and `capture_stop` (replies
+`capture_start` (`path`, `every` default 1, `format` `png` default or `qoi`; `busy` while one runs) and `capture_stop` (replies
 `captured`; `invalid_argument` when none runs).
 `status` reports `paused`, `control_mode` (empty in a profile of another name), `profile`, and
-`capturing`, `captured_frames`, `capture_written`, `capture_failed` (after a capture stops, its
-counts until the next one starts).
+`capturing`, `captured_frames`, `capture_written`, `capture_failed`, `capture_format` (after a capture
+stops, its counts until the next one starts).
 
 ## Frame capture
 
 A capture writes the composited frame, the image a screenshot shows (secure layers left out), of
-every frame or every `every`th one as `<dir>/frame_<sim frame index, 8 digits>.png`. It needs no
+every frame or every `every`th one as `<dir>/frame_<sim frame index, 8 digits>.png` (or `.qoi`). It needs no
 window: headless runs capture too, so a video of an app does not need the screen. Start it with
-`PUPPETXR_CAPTURE_DIR` (and `PUPPETXR_CAPTURE_EVERY`) from the first frame, or with
-`capture start` at any time; one runs at a time, and destroying the instance stops it.
+`PUPPETXR_CAPTURE_DIR` (and `PUPPETXR_CAPTURE_EVERY`, `PUPPETXR_CAPTURE_FORMAT`) from the first frame, or
+with `capture start` at any time; one runs at a time, and destroying the instance stops it.
 
 The frame is read back at the end of `xrEndFrame` into one of eight buffers and encoded by four
 writer threads. When they fall behind, the next captured frame waits for a free
@@ -193,8 +193,14 @@ runs slower in wall time; the capture changes nothing the simulator computes, so
 step (`PUPPETXR_FIXED_STEP=1`) the app sees the same times with or without it. A recording replayed headless with a capture turns a
 session into the same frames again.
 
+The format is PNG unless it is `qoi`: QOI ([qoiformat.org](https://qoiformat.org)) holds the same
+pixels, lossless, and encodes about 25 times faster, so a capture keeps up with the app where PNG
+holds it back. On an M-series Mac a headless example app runs 565 frames per second without a
+capture, 263 capturing every frame as QOI and 29 as PNG, at Quest 3 resolution. Image viewers
+rarely open QOI; ffmpeg does.
+
 The files make a video with ffmpeg, for example at 72 Hz:
-`ffmpeg -framerate 72 -pattern_type glob -i 'dir/frame_*.png' -pix_fmt yuv420p video.mp4`.
+`ffmpeg -framerate 72 -pattern_type glob -i 'dir/frame_*.qoi' -pix_fmt yuv420p video.mp4`.
 
 ## Pause and step
 

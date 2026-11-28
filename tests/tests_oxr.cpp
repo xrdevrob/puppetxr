@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 #include <time.h>
 #include <volk.h>
+#include <stb_image.h>
 #define XR_USE_GRAPHICS_API_VULKAN
 #define XR_USE_GRAPHICS_API_OPENGL
 #define XR_USE_GRAPHICS_API_OPENGL_ES
@@ -6652,8 +6653,8 @@ TEST_F(OxrCaptureTest, a_captured_frame_is_byte_identical_to_its_screenshot)
     begin_session();
     EXPECT_TRUE(oxr_capture_stop());
     EXPECT_FALSE(oxr_capture_stop()) << "nothing left to stop";
-    EXPECT_TRUE(oxr_capture_start(dir, 1));
-    EXPECT_FALSE(oxr_capture_start(dir, 1)) << "one capture at a time";
+    EXPECT_TRUE(oxr_capture_start(dir, 1, SIM_ImageFormat::Png));
+    EXPECT_FALSE(oxr_capture_start(dir, 1, SIM_ImageFormat::Png)) << "one capture at a time";
     for (u32 i = 0; i < 3; i++)
     {
         frame();
@@ -6670,6 +6671,148 @@ TEST_F(OxrCaptureTest, a_captured_frame_is_byte_identical_to_its_screenshot)
     usize size = 0;
     EXPECT_TRUE(files_equal(captured, shot, size)) << captured;
     EXPECT_GT(size, 0u);
+}
+
+// A QOI decoder (qoiformat.org) written from the specification, independent of comp_encode_qoi;
+// returns RGBA pixels the caller releases, or null for a malformed file
+static u8* qoi_decode (const u8* data, usize size, u32& out_width, u32& out_height)
+{
+    if (size < 22 || data[0] != 'q' || data[1] != 'o' || data[2] != 'i' || data[3] != 'f' || data[12] != 4)
+    {
+        return nullptr;
+    }
+    auto read_u32 = [&](usize at) { return (u32)data[at] << 24 | (u32)data[at + 1] << 16 | (u32)data[at + 2] << 8 | (u32)data[at + 3]; };
+    out_width          = read_u32(4);
+    out_height         = read_u32(8);
+    const usize count  = (usize)out_width * out_height;
+    u8*         pixels = (u8*)os_memory_alloc(count * 4);
+    u8          seen[64][4] = {};
+    u8          px[4]       = { 0, 0, 0, 255 };
+    usize       at          = 14;
+    for (usize i = 0; i < count; i++)
+    {
+        if (at >= size - 8)
+        {
+            os_memory_release(pixels);
+            return nullptr;
+        }
+        const u8 op = data[at++];
+        if (op == 0xfe)
+        {
+            px[0] = data[at++]; px[1] = data[at++]; px[2] = data[at++];
+        }
+        else if (op == 0xff)
+        {
+            px[0] = data[at++]; px[1] = data[at++]; px[2] = data[at++]; px[3] = data[at++];
+        }
+        else if ((op & 0xc0) == 0x00)
+        {
+            memory_copy(px, seen[op], 4);
+        }
+        else if ((op & 0xc0) == 0x40)
+        {
+            px[0] = (u8)(px[0] + ((op >> 4) & 3) - 2);
+            px[1] = (u8)(px[1] + ((op >> 2) & 3) - 2);
+            px[2] = (u8)(px[2] + (op & 3) - 2);
+        }
+        else if ((op & 0xc0) == 0x80)
+        {
+            const i32 dg   = (op & 0x3f) - 32;
+            const u8  next = data[at++];
+            px[0] = (u8)(px[0] + dg + ((next >> 4) & 0x0f) - 8);
+            px[1] = (u8)(px[1] + dg);
+            px[2] = (u8)(px[2] + dg + (next & 0x0f) - 8);
+        }
+        else
+        {
+            for (u32 r = 0; r < (u32)(op & 0x3f); r++)
+            {
+                memory_copy(pixels + i * 4, px, 4);
+                i++;
+            }
+        }
+        memory_copy(seen[(px[0] * 3 + px[1] * 5 + px[2] * 7 + px[3] * 11) % 64], px, 4);
+        memory_copy(pixels + i * 4, px, 4);
+    }
+    return pixels;
+}
+
+TEST(CompQoiTest, every_operation_round_trips_losslessly)
+{
+    // Runs longer than 62, repeats of earlier pixels, small and luma differences, jumps, alpha
+    const u32 width  = 97;
+    const u32 height = 5;
+    u8        rgba[width * height * 4];
+    for (u32 i = 0; i < width * height; i++)
+    {
+        u8* px = rgba + i * 4;
+        const u32 x = i % width;
+        const u32 y = i / width;
+        px[0] = y == 0 ? 10 : (u8)(y == 1 ? x : y == 2 ? x * 3 : (x * 97 + y * 31));
+        px[1] = y == 0 ? 20 : (u8)(y == 1 ? x + 1 : y == 2 ? x * 2 : (x * 13));
+        px[2] = y == 0 ? 30 : (u8)(y == 1 ? x : y == 2 ? x * 4 : (x * 7 + 3));
+        px[3] = y == 4 ? (u8)(x % 3 == 0 ? 128 : 255) : 255;
+        if (y == 3 && x % 5 == 0)
+        {
+            memory_copy(px, rgba + (y * width + x - 5 + (x < 5 ? 5 : 0)) * 4, 4); // an earlier pixel
+        }
+    }
+    u8          encoded[14 + width * height * 5 + 8];
+    const usize length = comp_encode_qoi(rgba, width, height, encoded, sizeof(encoded));
+    ASSERT_GT(length, 22u);
+    EXPECT_LT(length, sizeof(encoded));
+    EXPECT_EQ(comp_encode_qoi(rgba, width, height, encoded, sizeof(encoded) - 1), 0u) << "refuses a buffer below the worst case";
+    u32 decoded_width  = 0;
+    u32 decoded_height = 0;
+    u8* decoded        = qoi_decode(encoded, length, decoded_width, decoded_height);
+    ASSERT_NE(decoded, nullptr);
+    EXPECT_EQ(decoded_width, width);
+    EXPECT_EQ(decoded_height, height);
+    EXPECT_TRUE(memory_equal(decoded, rgba, sizeof(rgba)));
+    os_memory_release(decoded);
+}
+
+TEST_F(OxrCaptureTest, a_qoi_frame_holds_the_pixels_of_its_screenshot)
+{
+    create_vulkan();
+    create_vulkan_session();
+    begin_session();
+    ASSERT_TRUE(oxr_capture_stop());
+    ASSERT_TRUE(oxr_capture_start(dir, 1, SIM_ImageFormat::Qoi));
+    EXPECT_EQ(oxr_capture_status().format, SIM_ImageFormat::Qoi);
+    for (u32 i = 0; i < 3; i++)
+    {
+        frame();
+    }
+    const u64 last = sim_frame_index(oxr_get_sim());
+    ASSERT_TRUE(oxr_capture_stop());
+
+    char shot[OS_MAX_PATH];
+    cstr_format(shot, sizeof(shot), "%s/screenshot.png", dir);
+    ASSERT_TRUE(oxr_save_screenshot(shot));
+    char captured[OS_MAX_PATH];
+    cstr_format(captured, sizeof(captured), "%s/frame_%08llu.qoi", dir, (unsigned long long)last);
+    u8*   qoi      = nullptr;
+    u8*   png      = nullptr;
+    usize qoi_size = 0;
+    usize png_size = 0;
+    ASSERT_TRUE(os_read_file(captured, &qoi, &qoi_size)) << captured;
+    ASSERT_TRUE(os_read_file(shot, &png, &png_size));
+    u32 width  = 0;
+    u32 height = 0;
+    u8* from_qoi = qoi_decode(qoi, qoi_size, width, height);
+    int png_width = 0, png_height = 0, channels = 0;
+    u8* from_png = stbi_load_from_memory(png, (int)png_size, &png_width, &png_height, &channels, 4);
+    ASSERT_NE(from_qoi, nullptr);
+    ASSERT_NE(from_png, nullptr);
+    EXPECT_EQ(width, (u32)png_width);
+    EXPECT_EQ(height, (u32)png_height);
+    EXPECT_TRUE(width == (u32)png_width && height == (u32)png_height && memory_equal(from_qoi, from_png, (usize)width * height * 4));
+    EXPECT_LT(qoi_size, (usize)width * height * 4) << "compressed";
+    stbi_image_free(from_png);
+    os_memory_release(from_qoi);
+    os_memory_release(qoi);
+    os_memory_release(png);
 }
 
 // Unity: the render thread runs the frame loop while the main thread polls events and queries

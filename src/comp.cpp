@@ -1621,6 +1621,130 @@ b8 comp_write_png (const char* path, const u8* rgba, u32 width, u32 height)
     return true;
 }
 
+// QOI, the Quite OK Image format (qoiformat.org, specification 1.0): RGBA, sRGB with linear
+// alpha. A pixel is a run of the previous one, an index into the 64 pixels seen last, a small
+// difference from the previous one, or the pixel itself
+usize comp_qoi_max_size (u32 width, u32 height)
+{
+    return 14 + (usize)width * height * 5 + 8;
+}
+
+usize comp_encode_qoi (const u8* rgba, u32 width, u32 height, u8* out, usize out_size)
+{
+    ASSERT(rgba && out);
+    if (width == 0 || height == 0 || out_size < comp_qoi_max_size(width, height))
+    {
+        return 0;
+    }
+    usize at      = 0;
+    auto  put_u32 = [&](u32 value)
+    {
+        out[at++] = (u8)(value >> 24);
+        out[at++] = (u8)(value >> 16);
+        out[at++] = (u8)(value >> 8);
+        out[at++] = (u8)value;
+    };
+    out[at++] = 'q';
+    out[at++] = 'o';
+    out[at++] = 'i';
+    out[at++] = 'f';
+    put_u32(width);
+    put_u32(height);
+    out[at++] = 4; // channels
+    out[at++] = 0; // sRGB with linear alpha
+
+    u32         seen[64] = {};
+    u32         prev     = 0xff000000u; // r, g, b, a from the low byte up: black, opaque
+    u32         run      = 0;
+    const usize count    = (usize)width * height;
+    for (usize i = 0; i < count; i++)
+    {
+        const u8* px    = rgba + i * 4;
+        const u32 pixel = (u32)px[0] | (u32)px[1] << 8 | (u32)px[2] << 16 | (u32)px[3] << 24;
+        if (pixel == prev)
+        {
+            if (++run == 62 || i + 1 == count)
+            {
+                out[at++] = (u8)(0xc0 | (run - 1)); // QOI_OP_RUN
+                run       = 0;
+            }
+            continue;
+        }
+        if (run)
+        {
+            out[at++] = (u8)(0xc0 | (run - 1));
+            run       = 0;
+        }
+        const u32 hash = ((u32)px[0] * 3 + (u32)px[1] * 5 + (u32)px[2] * 7 + (u32)px[3] * 11) % 64;
+        if (seen[hash] == pixel)
+        {
+            out[at++] = (u8)hash; // QOI_OP_INDEX
+        }
+        else
+        {
+            seen[hash] = pixel;
+            if (px[3] == (u8)(prev >> 24))
+            {
+                const i32 dr  = (i8)(u8)(px[0] - (u8)prev);
+                const i32 dg  = (i8)(u8)(px[1] - (u8)(prev >> 8));
+                const i32 db  = (i8)(u8)(px[2] - (u8)(prev >> 16));
+                const i32 drg = dr - dg;
+                const i32 dbg = db - dg;
+                if (dr >= -2 && dr <= 1 && dg >= -2 && dg <= 1 && db >= -2 && db <= 1)
+                {
+                    out[at++] = (u8)(0x40 | (dr + 2) << 4 | (dg + 2) << 2 | (db + 2)); // QOI_OP_DIFF
+                }
+                else if (drg >= -8 && drg <= 7 && dg >= -32 && dg <= 31 && dbg >= -8 && dbg <= 7)
+                {
+                    out[at++] = (u8)(0x80 | (dg + 32)); // QOI_OP_LUMA
+                    out[at++] = (u8)((drg + 8) << 4 | (dbg + 8));
+                }
+                else
+                {
+                    out[at++] = 0xfe; // QOI_OP_RGB
+                    out[at++] = px[0];
+                    out[at++] = px[1];
+                    out[at++] = px[2];
+                }
+            }
+            else
+            {
+                out[at++] = 0xff; // QOI_OP_RGBA
+                out[at++] = px[0];
+                out[at++] = px[1];
+                out[at++] = px[2];
+                out[at++] = px[3];
+            }
+        }
+        prev = pixel;
+    }
+    for (u32 i = 0; i < 7; i++)
+    {
+        out[at++] = 0;
+    }
+    out[at++] = 1;
+    return at;
+}
+
+b8 comp_write_qoi (const char* path, const u8* rgba, u32 width, u32 height)
+{
+    const usize size  = comp_qoi_max_size(width, height);
+    u8*         bytes = (u8*)os_memory_alloc(size);
+    defer { os_memory_release(bytes); };
+    const usize length = comp_encode_qoi(rgba, width, height, bytes, size);
+    if (!length)
+    {
+        LOG_ERROR("QOI encoding failed for %s", path);
+        return false;
+    }
+    if (!os_write_file(path, bytes, length))
+    {
+        LOG_ERROR("Cannot write %s", path);
+        return false;
+    }
+    return true;
+}
+
 COMP_DepthTarget* comp_create_depth_target (COMP_Compositor* comp, u32 width, u32 height, u32 images_count)
 {
     ASSERT(comp);

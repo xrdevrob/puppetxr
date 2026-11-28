@@ -59,7 +59,7 @@ Agents working on this repository: read `AGENTS.md`.
 - 109 extensions, list in `docs/extensions.md`
 - ImGui panels in the mirror window for devices, inputs, clock, room, recording and performance (frame rate and a frame time graph)
 - An OpenXR API trace of every call with its arguments and results (`PUPPETXR_TRACE`)
-- Frame capture of the composited frames to PNGs, headless too, for videos without a window (`puppetxrctl capture start`)
+- Frame capture of the composited frames to PNG or QOI files, headless too, for videos without a window (`puppetxrctl capture start`)
 - A C API (`src/puppetxr.h`) for tests and tools
 - A motion recorder (`puppetxr_recorder`) that writes tracked hands as an app sees them into JSON
   takes, guided by a protocol of gestures; on the desktop and as a Meta Quest APK (`docs/recorder.md`)

@@ -3145,8 +3145,9 @@ static void note_frame_read ();
 
 struct OXR_FrameCapture
 {
-    char          dir[OS_MAX_PATH];
-    u32           every;
+    char            dir[OS_MAX_PATH];
+    u32             every;
+    SIM_ImageFormat format;
     u32           width;  // of the first captured frame; the slots are this size
     u32           height;
     u8*           pixels[OXR_CAPTURE_SLOTS];
@@ -3184,8 +3185,9 @@ static i32 capture_writer (void* user)
         os_mutex_unlock(cap->mutex);
 
         char path[OS_MAX_PATH];
-        cstr_format(path, sizeof(path), "%s/frame_%08llu.png", cap->dir, (unsigned long long)cap->frames[slot]);
-        const b8 ok = comp_write_png(path, cap->pixels[slot], cap->width, cap->height);
+        cstr_format(path, sizeof(path), "%s/frame_%08llu.%s", cap->dir, (unsigned long long)cap->frames[slot], sim_image_format_name(cap->format));
+        const b8 ok = cap->format == SIM_ImageFormat::Qoi ? comp_write_qoi(path, cap->pixels[slot], cap->width, cap->height)
+                                                           : comp_write_png(path, cap->pixels[slot], cap->width, cap->height);
         os_atomic_add(ok ? &cap->written : &cap->failed, 1);
 
         os_mutex_lock(cap->mutex);
@@ -3219,7 +3221,7 @@ static void destroy_capture (OXR_FrameCapture* cap)
     os_memory_release(cap);
 }
 
-static b8 capture_start_locked (OXR_Runtime* rt, const char* dir, u32 every)
+static b8 capture_start_locked (OXR_Runtime* rt, const char* dir, u32 every, SIM_ImageFormat format)
 {
     if (rt->frame_capture || !dir || !dir[0] || cstr_length(dir) >= OS_MAX_PATH - 24)
     {
@@ -3234,6 +3236,7 @@ static b8 capture_start_locked (OXR_Runtime* rt, const char* dir, u32 every)
     *cap                  = {};
     cstr_copy(cap->dir, sizeof(cap->dir), dir);
     cap->every      = every ? every : 1;
+    cap->format     = format;
     cap->free_slots = os_semaphore_create(OXR_CAPTURE_SLOTS);
     cap->ready      = os_semaphore_create(0);
     cap->mutex      = os_mutex_create();
@@ -3263,7 +3266,7 @@ static b8 capture_start_locked (OXR_Runtime* rt, const char* dir, u32 every)
         return false;
     }
     rt->frame_capture = cap;
-    LOG_INFO("Capturing every %u frame%s to %s", cap->every, cap->every == 1 ? "" : "s", dir);
+    LOG_INFO("Capturing every %u frame%s to %s as %s", cap->every, cap->every == 1 ? "" : "s", dir, sim_image_format_name(format));
     return true;
 }
 
@@ -3295,7 +3298,7 @@ static b8 capture_stop_locked (OXR_Runtime* rt)
     {
         LOG_INFO("Captured %u frames to %s", written, cap->dir);
     }
-    rt->capture_last = { .active = false, .every = cap->every, .captured = cap->captured, .written = written, .failed = failed };
+    rt->capture_last = { .active = false, .every = cap->every, .format = cap->format, .captured = cap->captured, .written = written, .failed = failed };
     destroy_capture(cap);
     return failed == 0;
 }
@@ -4313,10 +4316,10 @@ b8 oxr_record_stop ()
     return record_stop_locked(runtime());
 }
 
-b8 oxr_capture_start (const char* dir, u32 every)
+b8 oxr_capture_start (const char* dir, u32 every, SIM_ImageFormat format)
 {
     const OXR_Lock lock(__func__);
-    return capture_start_locked(runtime(), dir, every);
+    return capture_start_locked(runtime(), dir, every, format);
 }
 
 b8 oxr_capture_stop ()
@@ -4335,6 +4338,7 @@ OXR_CaptureStatus oxr_capture_status ()
     }
     return { .active   = true,
              .every    = cap->every,
+             .format   = cap->format,
              .captured = cap->captured,
              .written  = (u64)os_atomic_load(&cap->written),
              .failed   = (u64)os_atomic_load(&cap->failed) };
@@ -5199,7 +5203,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateInstance (const XrInstanceCrea
     }
     if (config.capture_dir[0])
     {
-        capture_start_locked(rt, config.capture_dir, config.capture_every);
+        capture_start_locked(rt, config.capture_dir, config.capture_every, config.capture_format);
     }
     if (config.profile_path[0] && !os_profile_active())
     {

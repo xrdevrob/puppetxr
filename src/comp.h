@@ -170,6 +170,9 @@ b8               comp_read_target  (const COMP_Compositor* comp, u8* out_rgba, u
 b8               comp_read_mirror  (const COMP_Compositor* comp, u8* out_rgba, usize out_size); // what the headset shows, secure layers included
 b8               comp_save_png     (const COMP_Compositor* comp, const char* path);
 b8               comp_write_png    (const char* path, const u8* rgba, u32 width, u32 height); // what comp_save_png writes, from pixels already read; any thread
+b8               comp_write_qoi    (const char* path, const u8* rgba, u32 width, u32 height); // the same pixels as QOI (qoiformat.org), lossless and far faster to encode; any thread
+usize            comp_encode_qoi   (const u8* rgba, u32 width, u32 height, u8* out, usize out_size); // bytes written, 0 when out_size < comp_qoi_max_size
+usize            comp_qoi_max_size (u32 width, u32 height);
 void             comp_set_snapshots (COMP_Compositor* comp, b8 on); // the readers above answer from comp_snapshot's copy, never the GPU
 b8               comp_snapshot     (COMP_Compositor* comp); // copies what the readers read off the GPU, on a thread owning the app's queue
 b8               comp_frame_ready  (const COMP_Compositor* comp); // the readers have a frame: always without snapshots, else once one was taken

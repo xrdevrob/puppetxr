@@ -3506,6 +3506,12 @@ b8 sim_parse_config (SIM_Config& config, const char* json)
     {
         config.capture_every = frame;
     }
+    char capture_format[8] = {};
+    if (json_find_string(root, "capture_format", capture_format, nullptr, sizeof(capture_format)) &&
+        !sim_image_format_from_name(capture_format, config.capture_format))
+    {
+        LOG_WARNING("Config: unknown capture_format '%s'; png or qoi", capture_format);
+    }
 
     json_find_string(root, "record", config.record_path, nullptr, sizeof(config.record_path), config.record_path);
     json_find_string(root, "replay", config.replay_path, nullptr, sizeof(config.replay_path), config.replay_path);
@@ -3785,6 +3791,10 @@ void sim_apply_env (SIM_Config& config)
     if (const char* value = os_env("PUPPETXR_CAPTURE_EVERY"))
     {
         config.capture_every = (u32)parse_u64(value);
+    }
+    if (const char* value = os_env("PUPPETXR_CAPTURE_FORMAT"); value && !sim_image_format_from_name(value, config.capture_format))
+    {
+        LOG_WARNING("PUPPETXR_CAPTURE_FORMAT: unknown format '%s'; png or qoi", value);
     }
     if (const char* value = os_env("PUPPETXR_ROOM"))
     {
@@ -5990,6 +6000,26 @@ u64 sim_frame_index (const SIM_Sim* sim)
 {
     ASSERT(sim);
     return sim->frame_index;
+}
+
+b8 sim_image_format_from_name (const char* name, SIM_ImageFormat& out_format)
+{
+    if (name && cstr_equal(name, "png"))
+    {
+        out_format = SIM_ImageFormat::Png;
+        return true;
+    }
+    if (name && cstr_equal(name, "qoi"))
+    {
+        out_format = SIM_ImageFormat::Qoi;
+        return true;
+    }
+    return false;
+}
+
+const char* sim_image_format_name (SIM_ImageFormat format)
+{
+    return format == SIM_ImageFormat::Qoi ? "qoi" : "png";
 }
 
 SIM_ClockMode sim_clock_mode (const SIM_Sim* sim)

@@ -91,7 +91,7 @@ static const char* ctl_usage =
     "  frame fault wait|begin|locate|end <XrResult> [count]   fail the next frame calls, e.g. -2 (runtime failure)\n"
     "  record start <path> | record stop\n"
     "  replay start <path> | replay stop\n"
-    "  capture start <dir> [every] | capture stop   the composited frame of every frame (or every Nth) as PNGs in dir\n"
+    "  capture start <dir> [every] [png|qoi] | capture stop   the composited frame of every frame (or every Nth) as PNG or QOI files in dir\n"
     "  controller [oculus_touch|khr_simple|meta_touch_pro|meta_touch_plus]\n"
     "  hand left|right [controller|hand]  what tracks the hand; a tracked hand pinches with trigger/value, grabs with squeeze/value\n"
     "  gesture list | show <name>           the loaded gestures, a gesture's JSON (docs/hand-motion.md)\n"
@@ -1301,12 +1301,15 @@ static b8 build_request (u32 count, const char* const* words, i32 id, char* out,
     }
     else if (cstr_equal(command, "capture") && count >= 2)
     {
-        u32 every = 1;
-        if (cstr_equal(words[1], "start") && (count == 3 || (count == 4 && parse_u32(words[3], every) && every > 0)))
+        u32         every  = 1;
+        const char* format = count == 5 ? words[4] : "png";
+        if (cstr_equal(words[1], "start") && count >= 3 && count <= 5 &&
+            (count < 4 || (parse_u32(words[3], every) && every > 0)) &&
+            (cstr_equal(format, "png") || cstr_equal(format, "qoi")))
         {
             append(out, size, ",\"cmd\":\"capture_start\"");
             append_path(out, size, "path", words[2]);
-            append(out, size, ",\"every\":%u", every);
+            append(out, size, ",\"every\":%u,\"format\":\"%s\"", every, format);
         }
         else if (cstr_equal(words[1], "stop") && count == 2)
         {

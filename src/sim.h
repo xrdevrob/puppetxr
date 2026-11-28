@@ -113,6 +113,15 @@ enum class SIM_ClockMode : u8
     FixedStep,
 };
 
+// The file format of captured frames (docs/control-cli.md, Frame capture)
+enum class SIM_ImageFormat : u8
+{
+    Png = 0,
+    Qoi,
+};
+b8          sim_image_format_from_name (const char* name, SIM_ImageFormat& out_format); // "png" or "qoi"
+const char* sim_image_format_name      (SIM_ImageFormat format);                       // also the file extension
+
 enum class SIM_MirrorView : u8
 {
     Left = 0,
@@ -966,6 +975,7 @@ struct SIM_Config
     char             screenshot_dir[OS_MAX_PATH];
     char             capture_dir[OS_MAX_PATH]; // frame capture from the first frame (docs/control-cli.md, Frame capture); empty for none
     u32              capture_every;            // capture every this many frames; 0 and 1 both mean every frame
+    SIM_ImageFormat  capture_format;           // PNG unless "capture_format" or PUPPETXR_CAPTURE_FORMAT says "qoi"
     char             profile_path[OS_MAX_PATH]; // a profile capture from xrCreateInstance to the runtime's shutdown; empty for none
     char             room[SIM_MAX_NAME];     // empty means no room
     char             gesture_paths[SIM_MAX_GESTURE_PATHS][OS_MAX_PATH]; // users' gesture files or directories (docs/hand-motion.md, Loading)

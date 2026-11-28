@@ -107,8 +107,9 @@ unknown keys are ignored with a warning only for bad values.
 | `replay_exit` | request session exit when the replay ends, default true; false continues live |
 | `screenshot_at_frame` | write `<screenshot_dir>/puppetxr_frame_<n>.png` at native eye resolution when that frame is composited, 0 never |
 | `screenshot_dir` | directory of screenshots and recordings started from the window, created when missing; empty is the working directory |
-| `capture_dir` | capture frames from the first frame as PNGs in this directory, created when missing (`docs/control-cli.md`, Frame capture); empty for none |
+| `capture_dir` | capture frames from the first frame in this directory, created when missing (`docs/control-cli.md`, Frame capture); empty for none |
 | `capture_every` | capture every this many frames; 0 and 1 both mean every frame |
+| `capture_format` | `png` (default) or `qoi`, lossless and far faster to write; `PUPPETXR_CAPTURE_FORMAT` too |
 | `exit_at_frame` | request session exit at that frame, for CI runs of apps, 0 never |
 | `gestures.dir` | where the UI keeps saved gestures, loaded at the start (`docs/hand-motion.md`, Gestures tab); empty means `os_state_dir()/gestures` |
 | `gestures.paths` | up to 8 gesture files or directories of `.json` gestures loaded after the built-ins, a file of a built-in's name replacing it (`docs/hand-motion.md`, Loading); `PUPPETXR_GESTURE_PATH` adds more, `:` apart (`;` on Windows) |
@@ -129,7 +130,7 @@ unknown keys are ignored with a warning only for bad values.
 
 Environment overrides: `PUPPETXR_TRACE=1|<names>`, `PUPPETXR_DEVICE=<preset>` (wins over the file's `device`, the file's other keys still win over the preset), `PUPPETXR_RUNTIME_NAME=<name>`, `PUPPETXR_ACCEPT_TIME_ZERO=0|1`, `PUPPETXR_ACCEPT_OLDER_FRAME_TIME=0|1`, `PUPPETXR_DISCOVER_BEFORE_RUNNING=0|1`, `PUPPETXR_HEADLESS=1`, `PUPPETXR_VIDEO_DRIVER=wayland|x11|windows|cocoa|offscreen` (the window system the mirror window uses; default the first that finds a display), `PUPPETXR_SHOW_WELCOME=0|1`, `PUPPETXR_FIXED_STEP=1`, `PUPPETXR_RECORD=<path>`, `PUPPETXR_PROFILE=<path>`,
 `PUPPETXR_REPLAY=<path>`, `PUPPETXR_REPLAY_EXIT=0`, `PUPPETXR_SCREENSHOT_DIR=<dir>`, `PUPPETXR_SCREENSHOT_AT=<frame>`,
-`PUPPETXR_CAPTURE_DIR=<dir>`, `PUPPETXR_CAPTURE_EVERY=<frames>`,
+`PUPPETXR_CAPTURE_DIR=<dir>`, `PUPPETXR_CAPTURE_EVERY=<frames>`, `PUPPETXR_CAPTURE_FORMAT=png|qoi`,
 `PUPPETXR_EXIT_AT=<frame>`, `PUPPETXR_ROOM=<name|none>`, `PUPPETXR_ROOMS_DIR=<dir>`, `PUPPETXR_CONTROL=1`,
 `PUPPETXR_CONTROL_PORT=<port>`, `PUPPETXR_CONTROL_ADDRESS=<ip>`, `PUPPETXR_CONTROL_PAUSED=1`,
 `PUPPETXR_DISABLE_EXTENSIONS=<name>,<name>` (replaces `disabled_extensions`), `PUPPETXR_GRAPHICS=<api>,<api>` (replaces `graphics`),
