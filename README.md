@@ -14,3 +14,6 @@ running headless in the background on macOS (`PUPPETXR_HEADLESS=1`, launched wit
 | `unframed-after-fix-0020-0028.gif` | the same with the viewport kept at 1.0 off-device: no jump |
 
 The film in the app is Blender Foundation's Singularity (CC BY 4.0).
+
+- `tracked-hand-point-before.png`: `point` on a tracked hand in stock puppetxr: default, `grip 0`, `grip -20` (same app and image point).
+- `tracked-hand-point-fix.png`: default `point` before and after `quak/hand-point` (a95db21): the hand points, the ray still hits the button.
