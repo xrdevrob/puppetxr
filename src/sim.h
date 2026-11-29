@@ -1080,6 +1080,7 @@ void              sim_set_hand_pose          (SIM_Sim* sim, SIM_Device hand, SIM
 // Moves the grip so `ray`, a pose in grip space looking down its -Z, starts at the view's eye and
 // passes through (u, v) of its image, 0 0 top left and 1 1 bottom right
 void              sim_point_hand             (SIM_Sim* sim, SIM_Device hand, u32 view, f32 u, f32 v, const Pose& ray);
+Pose              sim_aim_offset             (const SIM_Sim* sim, SIM_Device hand); // grip to aim: the controller's (config aim_offset), or a tracked hand's, which points along the hand
 
 const char*       sim_device_name            (SIM_Device device); // "head", "left", "right"; stable, used by recordings
 b8                sim_device_from_name       (const char* name, SIM_Device& out_device);

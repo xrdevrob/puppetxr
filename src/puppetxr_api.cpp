@@ -674,7 +674,7 @@ static PUPPETXR_Result api_point_hand (PUPPETXR_Device hand, uint32_t view, floa
     {
         return PUPPETXR_ERROR_NO_INSTANCE;
     }
-    sim_point_hand(sim, sim_hand, view, u, v, ray ? grip_from_ray : sim_get_config(sim).aim_offset);
+    sim_point_hand(sim, sim_hand, view, u, v, ray ? grip_from_ray : sim_aim_offset(sim, sim_hand));
     return PUPPETXR_SUCCESS;
 }
 
@@ -2720,7 +2720,12 @@ static PUPPETXR_Result command_point_hand (const JsonValue& request, API_Reply&,
         {
             return PUPPETXR_ERROR_NO_INSTANCE;
         }
-        grip_from_ray = sim_get_config(sim).aim_offset;
+        SIM_Device sim_hand = {};
+        if (!device_from_api(device, sim_hand) || sim_hand == SIM_Device::Head)
+        {
+            return PUPPETXR_ERROR_INVALID_ARGUMENT;
+        }
+        grip_from_ray = sim_aim_offset(sim, sim_hand);
     }
     // The ray's origin moved back along its +Z puts the hand that far ahead of the eye on the ray
     grip_from_ray = zm::pose_mul(grip_from_ray, Pose{ .position = { 0.0f, 0.0f, ahead }, .orientation = { 0.0f, 0.0f, 0.0f, 1.0f } });

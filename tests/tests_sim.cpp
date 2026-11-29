@@ -473,6 +473,32 @@ TEST(Sim, pointing_aims_from_the_eye_through_an_image_point)
     EXPECT_NEAR(zm::length(ahead), 0.0f, 1e-5f);
 }
 
+// A tracked hand aims along the hand, so pointing turns it like a pointing hand (not 60 degrees up like
+// a controller held to aim), and its aim still passes through the image point
+TEST(Sim, pointing_a_tracked_hand_points_the_hand)
+{
+    SIM_Sim* sim = make_sim();
+    defer { sim_destroy(sim); };
+    sim_set_hand_source(sim, SIM_Device::RightHand, SIM_HandSource::Hand);
+    const Pose offset = sim_aim_offset(sim, SIM_Device::RightHand);
+    EXPECT_NEAR(zm::dot(zm::rotate(offset.orientation, { 0.0f, 0.0f, -1.0f }), { 0.0f, 0.0f, -1.0f }), 1.0f, 1e-6f);
+
+    Pose eye = {};
+    Fov  fov = {};
+    sim_get_view(sim, 0, eye, fov);
+    sim_point_hand(sim, SIM_Device::RightHand, 0, 0.5f, 0.5f, offset);
+    const Vec3 forward = zm::rotate(eye.orientation, { 0.0f, 0.0f, -1.0f });
+    const Pose grip    = sim_get_device_pose(sim, SIM_Device::RightHand);
+    const Pose aim     = sim_get_hand_pose(sim, SIM_Device::RightHand, SIM_HandPose::Aim);
+    EXPECT_NEAR(zm::dot(zm::rotate(grip.orientation, { 0.0f, 0.0f, -1.0f }), forward), 1.0f, 1e-4f);
+    EXPECT_NEAR(zm::dot(zm::rotate(aim.orientation, { 0.0f, 0.0f, -1.0f }), forward), 1.0f, 1e-4f);
+    EXPECT_NEAR(zm::length(aim.position - eye.position), 0.0f, 1e-5f);
+
+    // A controller keeps the Touch controller's aim, 60 degrees below the grip
+    const Pose controller = sim_aim_offset(sim, SIM_Device::LeftHand);
+    EXPECT_NEAR(zm::dot(zm::rotate(controller.orientation, { 0.0f, 0.0f, -1.0f }), { 0.0f, 0.0f, -1.0f }), zm::cos(60.0f * zm::DEG_TO_RAD), 1e-4f);
+}
+
 TEST(Sim, inputs_by_enum_and_name)
 {
     SIM_Sim* sim = make_sim();

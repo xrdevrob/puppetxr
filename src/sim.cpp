@@ -5624,6 +5624,22 @@ static Pose reference_pose (const Pose& head, const Pose& local_origin, const Po
     return zm::POSE_IDENTITY;
 }
 
+// A tracked hand aims along the hand, as Meta's hand aim pose does, not 60 degrees below the grip like a
+// Touch controller: pointing then turns the hand the way a pointing hand turns. A constant, not a
+// config value, so recordings (which store the controller's aim offset) keep their format.
+static const Pose SIM_TRACKED_HAND_AIM_OFFSET = { { 0.0f, 0.0f, -0.05f }, zm::QUAT_IDENTITY };
+
+Pose sim_aim_offset (const SIM_Sim* sim, SIM_Device hand)
+{
+    ASSERT(sim);
+    if (!is_hand(hand))
+    {
+        ASSERT_MSG(false, "device %u is not a hand", (u32)hand);
+        return sim->config.aim_offset;
+    }
+    return sim->devices[(u32)hand].source == SIM_HandSource::Hand ? SIM_TRACKED_HAND_AIM_OFFSET : sim->config.aim_offset;
+}
+
 static Pose hand_pose (const SIM_Sim* sim, SIM_Device hand, const Pose& grip, SIM_HandPose kind)
 {
     switch (kind)
@@ -5631,7 +5647,7 @@ static Pose hand_pose (const SIM_Sim* sim, SIM_Device hand, const Pose& grip, SI
     case SIM_HandPose::Grip:
         return grip;
     case SIM_HandPose::Aim:
-        return zm::pose_mul(grip, sim->config.aim_offset);
+        return zm::pose_mul(grip, sim_aim_offset(sim, hand));
     case SIM_HandPose::Palm:
         return zm::pose_mul(grip, sim->config.palm_offset);
     case SIM_HandPose::Pinch:
@@ -5647,7 +5663,7 @@ static Pose hand_pose (const SIM_Sim* sim, SIM_Device hand, const Pose& grip, SI
         return index;
     }
     const Vec3 between = (joints.poses[(u32)SIM_HandJoint::ThumbTip].position + index.position) * 0.5f;
-    return { between, zm::pose_mul(grip, sim->config.aim_offset).orientation };
+    return { between, zm::pose_mul(grip, sim_aim_offset(sim, hand)).orientation };
 }
 
 static void view_pose (const SIM_Sim* sim, const Pose& head, u32 view, Pose& out_pose, Fov& out_fov)
