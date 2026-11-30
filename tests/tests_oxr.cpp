@@ -5382,7 +5382,15 @@ struct OxrWindowedTest : OxrVulkanTest
         begin_session();
         const XrSwapchain swapchain = create_swapchain(64, 64, 2);
         const XrSpace     stage     = reference_space(XR_REFERENCE_SPACE_TYPE_STAGE);
-        for (u32 f = 0; f < 3; f++)
+        frames(swapchain, stage, 3);
+        xr.xrDestroySwapchain(swapchain);
+        xr.xrDestroySession(session);
+        session = XR_NULL_HANDLE;
+    }
+
+    void frames (XrSwapchain swapchain, XrSpace stage, u32 count)
+    {
+        for (u32 f = 0; f < count; f++)
         {
             XrFrameState state = { .type = XR_TYPE_FRAME_STATE };
             ASSERT_EQ(xr.xrWaitFrame(session, nullptr, &state), XR_SUCCESS);
@@ -5394,9 +5402,20 @@ struct OxrWindowedTest : OxrVulkanTest
             const XrFrameEndInfo end_info = { .type = XR_TYPE_FRAME_END_INFO, .displayTime = state.predictedDisplayTime, .environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE, .layerCount = 1, .layers = layers };
             ASSERT_EQ(xr.xrEndFrame(session, &end_info), XR_SUCCESS);
         }
-        xr.xrDestroySwapchain(swapchain);
-        xr.xrDestroySession(session);
-        session = XR_NULL_HANDLE;
+    }
+
+    // Flags the sessions' window swapchains to be remade at width x height; at 0 x 0 none is made,
+    // standing in for one that cannot be made
+    static void remake_window_swapchains (u32 width, u32 height)
+    {
+        const OXR_Lock lock(__func__);
+        OXR_Runtime*   rt = oxr_get_runtime();
+        rt->window_pixel_width  = width;
+        rt->window_pixel_height = height;
+        for (OXR_Session& live : rt->sessions)
+        {
+            live.window_resized = true;
+        }
     }
 };
 
@@ -6231,6 +6250,116 @@ TEST_F(OxrWindowedTest, window_surface_is_released_with_the_session)
     }
     session_with_frames();
     session_with_frames();
+}
+
+// Regression: the mirror window's surface was made on the app's VkInstance when the app created
+// it or asked for its device, and freed only with a session or the XrInstance. An app that never
+// makes a session and destroys its VkInstance first (TearDown's order) aborted in the loader
+TEST_F(OxrWindowedTest, the_vk_instance_may_go_first_without_a_session)
+{
+    if (os_is_headless())
+    {
+        GTEST_SKIP() << "no offscreen video driver";
+    }
+    create_vulkan();
+}
+
+// The device may be asked for again while a session presents; the session keeps its surface
+TEST_F(OxrWindowedTest, a_device_query_during_a_session_leaves_its_surface)
+{
+    if (os_is_headless())
+    {
+        GTEST_SKIP() << "no offscreen video driver";
+    }
+    create_vulkan();
+    create_vulkan_session();
+    begin_session();
+    const XrSwapchain swapchain = create_swapchain(64, 64, 2);
+    const XrSpace     stage     = reference_space(XR_REFERENCE_SPACE_TYPE_STAGE);
+    frames(swapchain, stage, 2);
+    OXR_Runtime* rt = oxr_get_runtime();
+    ASSERT_EQ(rt->sessions.length(), 1u);
+    if (!rt->sessions.data()[0].window_swapchain)
+    {
+        GTEST_SKIP() << "no mirror window swapchain";
+    }
+    const XrVulkanGraphicsDeviceGetInfoKHR get_info = { .type = XR_TYPE_VULKAN_GRAPHICS_DEVICE_GET_INFO_KHR, .systemId = system, .vulkanInstance = vk_instance };
+    VkPhysicalDevice                       again    = VK_NULL_HANDLE;
+    ASSERT_EQ(get_vk_device(instance, &get_info, &again), XR_SUCCESS);
+    EXPECT_EQ(again, vk_physical);
+    remake_window_swapchains(rt->window_pixel_width, rt->window_pixel_height);
+    frames(swapchain, stage, 2);
+    EXPECT_TRUE(rt->sessions.data()[0].window_swapchain) << "the window lost its swapchain";
+    xr.xrDestroySwapchain(swapchain);
+}
+
+// Regression: the surface went with the session only while the session had a window swapchain,
+// which a queue that cannot present never gets; the app's VkInstance going next aborted
+TEST_F(OxrWindowedTest, a_session_without_a_window_swapchain_releases_the_surface)
+{
+    if (os_is_headless())
+    {
+        GTEST_SKIP() << "no offscreen video driver";
+    }
+    create_vulkan();
+    create_vulkan_session();
+    begin_session();
+    const XrSwapchain swapchain = create_swapchain(64, 64, 2);
+    const XrSpace     stage     = reference_space(XR_REFERENCE_SPACE_TYPE_STAGE);
+    frames(swapchain, stage, 2);
+    OXR_Runtime* rt = oxr_get_runtime();
+    ASSERT_EQ(rt->sessions.length(), 1u);
+    if (!rt->sessions.data()[0].window_target.vk_surface)
+    {
+        GTEST_SKIP() << "no window surface";
+    }
+    remake_window_swapchains(0, 0);
+    frames(swapchain, stage, 1);
+    ASSERT_FALSE(rt->sessions.data()[0].window_swapchain);
+    xr.xrDestroySwapchain(swapchain);
+    xr.xrDestroySession(session);
+    session = XR_NULL_HANDLE;
+}
+
+// An instance's sessions share its surface: the end of one leaves it to the other
+TEST_F(OxrWindowedTest, the_surface_stays_while_another_session_of_its_instance_lives)
+{
+    if (os_is_headless())
+    {
+        GTEST_SKIP() << "no offscreen video driver";
+    }
+    create_vulkan();
+    create_vulkan_session();
+    begin_session();
+    XrSwapchain swapchain = create_swapchain(64, 64, 2);
+    XrSpace     stage     = reference_space(XR_REFERENCE_SPACE_TYPE_STAGE);
+    frames(swapchain, stage, 2);
+    OXR_Runtime* rt = oxr_get_runtime();
+    ASSERT_EQ(rt->sessions.length(), 1u);
+    if (!rt->sessions.data()[0].window_target.vk_surface)
+    {
+        GTEST_SKIP() << "no window surface";
+    }
+    // The first session leaves the window, so the second makes its window swapchain on the surface
+    remake_window_swapchains(0, 0);
+    frames(swapchain, stage, 1);
+    ASSERT_FALSE(rt->sessions.data()[0].window_swapchain);
+    xr.xrDestroySwapchain(swapchain);
+    const XrSession first = session;
+    session               = XR_NULL_HANDLE;
+    create_vulkan_session();
+    ASSERT_EQ(xr.xrDestroySession(first), XR_SUCCESS);
+    begin_session();
+    swapchain = create_swapchain(64, 64, 2);
+    stage     = reference_space(XR_REFERENCE_SPACE_TYPE_STAGE);
+    frames(swapchain, stage, 2);
+    ASSERT_EQ(rt->sessions.length(), 1u);
+    ASSERT_TRUE(rt->sessions.data()[0].window_swapchain);
+    remake_window_swapchains(rt->window_pixel_width, rt->window_pixel_height);
+    frames(swapchain, stage, 2);
+    ASSERT_EQ(rt->sessions.length(), 1u);
+    EXPECT_TRUE(rt->sessions.data()[0].window_swapchain) << "the window lost its swapchain";
+    xr.xrDestroySwapchain(swapchain);
 }
 
 //

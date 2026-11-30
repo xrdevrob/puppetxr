@@ -432,13 +432,15 @@ editor is when its play button is clicked). Destroying the last session hides th
 instance between play sessions (Unreal's VR Preview), and the next session's first frame shows it. On Windows and
 Linux the window and its video driver live on a thread of the platform layer (`docs/architecture.md`); window calls
 go there through `os_run_on_window_thread`. The
-Vulkan surface is created as soon as the app's `VkInstance` is known
-(`oxr_vk_ensure_surface`, from `xrCreateVulkanInstanceKHR` or
-`xrGetVulkanGraphicsDevice(2)KHR`), and the physical device that can present to it is
-preferred. The runtime adds `VK_KHR_surface` plus the video driver's surface extension to
-the app's instance and `VK_KHR_swapchain` to its device: appended inside the
-`XR_KHR_vulkan_enable2` create calls, listed by `xrGetVulkan*ExtensionsKHR` for
-`XR_KHR_vulkan_enable`.
+Vulkan surface lives with the sessions: the first `xrCreateSession` creates it on the app's
+`VkInstance` (`oxr_vk_ensure_surface`), the instance's later sessions share it, and destroying the
+last of them releases it (`oxr_vk_release_surface`), with or without a window swapchain, as the app
+may destroy its `VkInstance` whenever no session uses it, before `xrDestroyInstance` too.
+`xrGetVulkanGraphicsDevice(2)KHR` prefers the physical device that can present to the window,
+through the sessions' surface or one of its own that it releases before returning. The runtime
+adds `VK_KHR_surface` plus the video driver's surface extension to the app's instance and
+`VK_KHR_swapchain` to its device: appended inside the `XR_KHR_vulkan_enable2` create calls, listed
+by `xrGetVulkan*ExtensionsKHR` for `XR_KHR_vulkan_enable`.
 
 Per session, `r_create_window_swapchain` wraps a `VkSwapchainKHR` on that surface if
 the session's queue family can present (otherwise the session composites offscreen

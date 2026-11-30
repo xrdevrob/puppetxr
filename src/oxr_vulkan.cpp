@@ -346,9 +346,18 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrGetVulkanGraphicsDeviceKHR (XrInstan
         LOG_ERROR("No Vulkan loader to query the physical device with");
         return XR_ERROR_RUNTIME_FAILURE;
     }
-    inst->vk_instance = vk_instance;
-    oxr_vk_ensure_surface(inst);
-    const VkPhysicalDevice device = pick_physical_device(gipa, vk_instance, (VkSurfaceKHR)inst->vk_surface);
+    // The app may destroy its VkInstance whenever no session uses it: only sessions keep a
+    // surface on it, and the pick's own is gone before this returns
+    const OXR_Runtime* rt              = oxr_get_runtime();
+    const b8           session_surface = inst->vk_surface && inst->vk_instance == vk_instance;
+    inst->vk_instance                  = vk_instance;
+    u64 probe = 0;
+    if (!session_surface && rt->window && !inst->vk_no_window_extensions)
+    {
+        os_window_create_vulkan_surface(rt->window, vk_instance, inst->vk_get_instance_proc_addr, probe);
+    }
+    const VkPhysicalDevice device = pick_physical_device(gipa, vk_instance, (VkSurfaceKHR)(session_surface ? inst->vk_surface : probe));
+    os_window_destroy_vulkan_surface(vk_instance, probe);
     if (!device)
     {
         LOG_ERROR("No Vulkan physical device found");
@@ -412,7 +421,6 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateVulkanInstanceKHR (XrInstance 
     inst->vk_get_instance_proc_addr = (void*)info->pfnGetInstanceProcAddr;
     inst->vk_no_window_extensions   = window_count == 0;
     inst->vk_instance               = *out_instance;
-    oxr_vk_ensure_surface(inst);
     return XR_SUCCESS;
 }
 

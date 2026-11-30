@@ -3667,9 +3667,15 @@ static void destroy_session (OXR_SessionHandle handle)
     {
         r_destroy_window_swapchain(session->device, session->window_swapchain);
     }
-    // Apps destroy their VkInstance after the session but not necessarily after the XrInstance
+    // Apps destroy their VkInstance after the session but not necessarily after the XrInstance.
+    // The instance's sessions share its surface, which goes with the last of them
     OXR_Instance* owner = rt->instances.try_get(session->instance);
-    if (owner && session->window_swapchain)
+    b8            last  = true;
+    for (usize i = 0; i < rt->sessions.length(); i++)
+    {
+        last = last && (rt->sessions.handle_at(i) == handle || rt->sessions.data()[i].instance != session->instance);
+    }
+    if (owner && last)
     {
         oxr_vk_release_surface(owner);
     }

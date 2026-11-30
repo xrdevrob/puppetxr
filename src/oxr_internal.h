@@ -1485,5 +1485,5 @@ XrResult           oxr_vk_swapchain_extra_flags   (const XrBaseInStructure* chai
 OXR_SamplerState   oxr_vk_default_sampler_state   ();
 XrResult           oxr_vk_set_sampler_state       (OXR_SamplerState& state, const XrSwapchainStateBaseHeaderFB* header);
 XrResult           oxr_vk_get_sampler_state       (const OXR_SamplerState& state, XrSwapchainStateBaseHeaderFB* header);
-void               oxr_vk_ensure_surface          (OXR_Instance* instance); // creates the window surface once the VkInstance is known
+void               oxr_vk_ensure_surface          (OXR_Instance* instance); // creates the window surface for a session
 void               oxr_vk_release_surface         (OXR_Instance* instance); // before the app can destroy its VkInstance
